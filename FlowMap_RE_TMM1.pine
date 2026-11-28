@@ -21,18 +21,18 @@ string ltfIn = input.timeframe("", "TF intrabar du delta (vide = auto)", group =
   tooltip = "Sert à classer le volume en acheteur / vendeur. Les TF en secondes exigent un plan Premium+.")
 string deltaMethIn = input.string("Corps / range", "Méthode du delta", options = ["Corps / range", "Direction de la bougie"], group = G_GEN,
   tooltip = "Corps / range : part acheteuse = volume x (clôture - ouverture) / (haut - bas) de chaque bougie intrabar. Mesuré contre le vrai delta Binance (BTCUSDT, 4 jours) : corrélation 0,47 contre 0,35 pour la direction en 1 min, 0,46 contre 0,34 en 5 min.")
-int swingIn = input.int(0, "Longueur de swing (0 = profil)", minval = 0, maxval = 50, group = G_GEN)
-int avgLenIn = input.int(50, "Fenêtre de normalisation (barres)", minval = 10, maxval = 500, group = G_GEN)
-bool confirmIn = input.bool(true, "Exiger une confirmation par le flux", group = G_GEN)
+int swingIn = input.int(0, "Longueur de swing MTF (0 = profil)", minval = 0, maxval = 50, group = G_GEN)
+int avgLenIn = input.int(50, "Fenêtre de normalisation MTF (barres)", minval = 10, maxval = 500, group = G_GEN)
 
 string G_LVL = "Niveaux - timeframe courant"
 bool showCtfIn = input.bool(true, "Niveaux acheteurs / vendeurs", group = G_LVL)
 bool showFightIn = input.bool(true, "Niveaux en formation (gris)", group = G_LVL)
-string zoneModeIn = input.string("Mèche", "Épaisseur de zone", options = ["Mèche", "Bougie entière"], group = G_LVL)
-float minThkIn = input.float(0.15, "Épaisseur min (x ATR)", minval = 0.01, step = 0.05, group = G_LVL)
-float maxThkIn = input.float(1.0, "Épaisseur max (x ATR)", minval = 0.05, step = 0.05, group = G_LVL)
-int maxLvlIn = input.int(8, "Niveaux max par côté", minval = 1, maxval = 40, group = G_LVL)
-int minScoreIn = input.int(1, "Flow score minimum", minval = 0, group = G_LVL)
+float bodyMaxIn = input.float(0.33, "Corps max de la bougie (x range)", minval = 0.05, maxval = 1.0, step = 0.01, group = G_LVL,
+  tooltip = "Mesuré sur TMM1 : une zone naît sur une bougie à petit corps et longue mèche.")
+float wickMinIn = input.float(0.5, "Plus longue mèche min (x range)", minval = 0.0, maxval = 1.0, step = 0.05, group = G_LVL)
+int formMaxIn = input.int(3, "Bougies max pour confirmer une zone grise", minval = 1, maxval = 50, group = G_LVL)
+int maxLvlIn = input.int(9, "Niveaux affichés par côté (les plus proches)", minval = 1, maxval = 40, group = G_LVL)
+int maxKeepIn = input.int(200, "Zones gardées en mémoire", minval = 20, maxval = 450, group = G_LVL)
 int rightOffIn = input.int(15, "Extension à droite du prix (barres)", minval = 1, maxval = 300, group = G_LVL)
 bool closerLblIn = input.bool(false, "Rapprocher les labels", group = G_LVL)
 bool midlineIn = input.bool(false, "Ligne médiane", group = G_LVL)
@@ -41,13 +41,13 @@ bool textLblIn = input.bool(false, "Labels texte (Score / Fills)", group = G_LVL
 string G_MTF = "Multi-timeframe"
 bool m1In = input.bool(false, "TF 1", inline = "1", group = G_MTF)
 string tf1In = input.timeframe("1", "", inline = "1", group = G_MTF)
-bool m2In = input.bool(true, "TF 2", inline = "2", group = G_MTF)
+bool m2In = input.bool(false, "TF 2", inline = "2", group = G_MTF)
 string tf2In = input.timeframe("3", "", inline = "2", group = G_MTF)
-bool m3In = input.bool(true, "TF 3", inline = "3", group = G_MTF)
+bool m3In = input.bool(false, "TF 3", inline = "3", group = G_MTF)
 string tf3In = input.timeframe("5", "", inline = "3", group = G_MTF)
-bool m4In = input.bool(true, "TF 4", inline = "4", group = G_MTF)
+bool m4In = input.bool(false, "TF 4", inline = "4", group = G_MTF)
 string tf4In = input.timeframe("15", "", inline = "4", group = G_MTF)
-bool m5In = input.bool(true, "TF 5", inline = "5", group = G_MTF)
+bool m5In = input.bool(false, "TF 5", inline = "5", group = G_MTF)
 string tf5In = input.timeframe("60", "", inline = "5", group = G_MTF)
 bool m6In = input.bool(false, "TF 6", inline = "6", group = G_MTF)
 string tf6In = input.timeframe("240", "", inline = "6", group = G_MTF)
@@ -61,8 +61,6 @@ float overlapIn = input.float(0.3, "Chevauchement min pour un 'Overlap'", minval
 
 string G_SL = "Stop Loss Triggers"
 bool showSlIn = input.bool(true, "Afficher", group = G_SL)
-int poolLenIn = input.int(0, "Pivot de liquidité (0 = swing)", minval = 0, maxval = 50, group = G_SL)
-float sweepMultIn = input.float(0.0, "Volume min (x moyenne, 0 = profil)", minval = 0.0, step = 0.1, group = G_SL)
 
 string G_TPC = "True Price Comparison"
 bool showTpcIn = input.bool(true, "Bougies TPC", group = G_TPC)
@@ -93,23 +91,8 @@ int P_SWING = switch prof
     "Crypto" => 6
     "Forex/CFD" => 6
     => 5
-float P_BAL = switch prof
-    "Futures" => 0.12
-    "Crypto" => 0.18
-    "Forex/CFD" => 0.20
-    => 0.15
-float P_FIGHT = switch prof
-    "Futures" => 1.8
-    "Crypto" => 2.2
-    "Forex/CFD" => 1.8
-    => 2.0
-float P_SWEEP = switch prof
-    "Crypto" => 1.8
-    => 1.5
 
 int swingLen = swingIn > 0 ? swingIn : P_SWING
-int poolLen = poolLenIn > 0 ? poolLenIn : swingLen
-float sweepMult = sweepMultIn > 0 ? sweepMultIn : P_SWEEP
 
 // ═════════════════════════════════ COULEURS ═════════════════════════════════
 bool customCol = presetIn == "Personnaliser mes couleurs"
@@ -209,9 +192,6 @@ else
 float vwapHi = vwapBar + (mUp > 0 ? 0.86 * math.sqrt(sUp / mUp) : 0.0)
 float vwapLo = vwapBar - (mDn > 0 ? 0.86 * math.sqrt(sDn / mDn) : 0.0)
 
-float atr = ta.atr(14)
-float avgVol = ta.sma(barVol, avgLenIn)
-
 // ═══════════════════════════ TYPES & HELPERS ═══════════════════════════
 type Level
     box bx
@@ -225,6 +205,9 @@ type Level
     bool inside = false
     bool overlap = false
     int born
+    float volAcc = 0.0      // volume cumulé depuis la naissance (flow score)
+    float avgB = 0.0        // volume moyen des 20 bougies avant la naissance
+    bool fresh = false      // confirmé sur la bougie en cours
 
 type MtfLevel
     box bx
@@ -244,33 +227,9 @@ type MtfLevel
 var array<Level> lvls = array.new<Level>()
 var array<MtfLevel> mlv = array.new<MtfLevel>()
 
-// Flow score : 10 = participation moyenne -> 1-9 faible, 10-99 normal, 100+ fort.
-f_score(float v, float vAvg) =>
-    vAvg > 0 ? math.round(10.0 * v / vAvg) : 0
-
+// Zone MTF = range entier de la bougie, comme les zones mesurées sur TMM1.
 f_zone(int side, float h, float l, float o, float c, float a) =>
-    float top = na
-    float bot = na
-    if side == 1
-        bot := l
-        top := zoneModeIn == "Mèche" ? math.min(o, c) : h
-    else
-        top := h
-        bot := zoneModeIn == "Mèche" ? math.max(o, c) : l
-    float mn = minThkIn * a
-    float mx = maxThkIn * a
-    float thk = top - bot
-    if thk < mn
-        if side == 1
-            top := bot + mn
-        else
-            bot := top - mn
-    else if thk > mx
-        if side == 1
-            top := bot + mx
-        else
-            bot := top - mx
-    [top, bot]
+    [h, l]
 
 f_ratio(float t1, float b1, float t2, float b2) =>
     float inter = math.min(t1, t2) - math.max(b1, b2)
@@ -312,43 +271,6 @@ f_delMtf(MtfLevel m) =>
     m.lb.delete()
     true
 
-// Ajout d'un niveau courant. Si une zone du même côté chevauche à 50 %, on CUMULE le score
-// (hypothèse : "accumulated strength waiting" = défenses répétées d'une même zone).
-f_addLevel(int side, float top, float bot, int sc, int bornIdx) =>
-    int found = -1
-    for [i, lv] in lvls
-        if lv.side == side and f_ratio(top, bot, lv.top, lv.bot) >= 0.5
-            found := i
-            break
-    if found >= 0
-        Level ex = lvls.get(found)
-        ex.score += sc
-    else
-        color bg = side == 1 ? cBuy : side == -1 ? cSell : cFight
-        Level nl = Level.new()
-        nl.top := top
-        nl.bot := bot
-        nl.side := side
-        nl.score := sc
-        nl.born := bornIdx
-        nl.inside := high >= bot and low <= top
-        nl.bx := box.new(bornIdx, top, bar_index + rightOffIn, bot, border_color = color.new(bg, 50), border_width = 1, bgcolor = bg, force_overlay = true)
-        nl.lb := label.new(bar_index + rightOffIn, (top + bot) / 2, "", style = label.style_none, textcolor = cText, size = size.small, force_overlay = true)
-        if midlineIn
-            nl.md := line.new(bornIdx, (top + bot) / 2, bar_index + rightOffIn, (top + bot) / 2, color = color.new(bg, 30), style = line.style_dotted, force_overlay = true)
-        lvls.push(nl)
-        int cnt = 0
-        int oldest = -1
-        for [i, q] in lvls
-            if q.side == side
-                cnt += 1
-                if oldest < 0
-                    oldest := i
-        if cnt > maxLvlIn and oldest >= 0
-            f_delLevel(lvls.get(oldest))
-            lvls.remove(oldest)
-    true
-
 f_mtfAdd(int side, string tf, float h, float l, float o, float c, int sc, float a) =>
     [zt, zb] = f_zone(side, h, l, o, c, a)
     int found = -1
@@ -388,53 +310,85 @@ f_mtfAdd(int side, string tf, float h, float l, float o, float c, int sc, float 
     true
 
 // ═══════════════════════════ NIVEAUX DU TIMEFRAME COURANT ═══════════════════════════
-// Hypothèse : niveau = pivot (swing) validé par le flux. Acheteur au pivot bas si le delta
-// de la jambe de retournement est positif OU si des vendeurs agressifs ont été absorbés.
-int R = swingLen
-float ph = ta.pivothigh(high, R, R)
-float pl = ta.pivotlow(low, R, R)
-float legDelta = math.sum(barDelta, R + 1)
+// Mesuré sur TMM1 (section 5 quinquies du rapport) :
+//  1. Zone = range exact (plus haut / plus bas) d'UNE bougie à petit corps et longue mèche.
+//     Elle naît grise ("en formation") à la clôture de cette bougie.
+//  2. Première clôture au-dessus de la zone -> niveau ACHETEUR ; en dessous -> VENDEUR.
+//     Sans sortie dans les N bougies suivantes, la zone grise est supprimée. Une zone confirmée
+//     efface les zones grises qui la chevauchent.
+//  3. Flow score = 10 x volume des bougies entre la naissance et la confirmation / volume
+//     moyen des 20 bougies précédant la naissance (113 mesuré = 113 calculé).
+//  4. Niveau supprimé à la clôture au-delà de son bord opposé -> déclencheur de stops.
+// Simulé sur 8 jours de BTCUSDT 1 min : les 18 niveaux affichés par TMM1 sont tous retrouvés,
+// avec le bon côté.
+float rg0 = high - low
+float body0 = rg0 > 0 ? math.abs(close - open) / rg0 : 1.0
+float wick0 = rg0 > 0 ? math.max(high - math.max(open, close), math.min(open, close) - low) / rg0 : 0.0
+float vAvg20 = ta.sma(nz(volume), 20)
+bool slAbove = false
+bool slBelow = false
 
-if barstate.isconfirmed and showCtfIn
-    float wv = (barVol[R + 1] + barVol[R] + barVol[R - 1]) / 3.0
-    int sc = f_score(wv, avgVol[R])
-    if not na(pl)
-        bool absorbB = barDelta[R] < 0 and barVol[R] >= avgVol[R]
-        if (not confirmIn or legDelta > 0 or absorbB) and sc >= minScoreIn
-            [zt, zb] = f_zone(1, high[R], low[R], open[R], close[R], atr[R])
-            f_addLevel(1, zt, zb, sc, bar_index - R)
-    if not na(ph)
-        bool absorbS = barDelta[R] > 0 and barVol[R] >= avgVol[R]
-        if (not confirmIn or legDelta < 0 or absorbS) and sc >= minScoreIn
-            [zt, zb] = f_zone(-1, high[R], low[R], open[R], close[R], atr[R])
-            f_addLevel(-1, zt, zb, sc, bar_index - R)
-
-// Niveaux gris "en formation" : gros volume mais delta équilibré (combat acheteurs / vendeurs).
-bool fight = avgVol > 0 and barVol >= P_FIGHT * avgVol and math.abs(barDelta) <= P_BAL * barVol
-if barstate.isconfirmed and showFightIn and fight
-    float half = math.max(math.min((high - low) / 2, maxThkIn * atr / 2), minThkIn * atr / 2)
-    f_addLevel(0, hl2 + half, hl2 - half, f_score(barVol, avgVol), bar_index)
-
-// Mise à jour : fills (nombre de re-tests), invalidation, résolution des niveaux gris.
 if barstate.isconfirmed and lvls.size() > 0
     for i = lvls.size() - 1 to 0
         Level lv = lvls.get(i)
         bool touch = high >= lv.bot and low <= lv.top
         if lv.side == 0
-            if close > lv.top
-                lv.side := 1
-            else if close < lv.bot
-                lv.side := -1
-            lv.inside := touch
+            if lv.born < bar_index
+                lv.volAcc += nz(volume)
+                int sd = close > lv.top ? 1 : close < lv.bot ? -1 : 0
+                if sd != 0
+                    lv.side := sd
+                    lv.fresh := true
+                    lv.score := lv.avgB > 0 ? int(math.floor(10.0 * lv.volAcc / lv.avgB)) : 0
+                    lv.inside := touch
+                else if bar_index - lv.born >= formMaxIn
+                    f_delLevel(lv)
+                    lvls.remove(i)
             continue
         bool broken = lv.side == 1 ? close < lv.bot : close > lv.top
         if broken
+            if lv.side == 1
+                slBelow := true
+            else
+                slAbove := true
             f_delLevel(lv)
             lvls.remove(i)
             continue
-        if touch and not lv.inside and lv.born < bar_index
+        if touch and not lv.inside
             lv.fills += 1
         lv.inside := touch
+    // une zone confirmée efface les zones grises qui la chevauchent
+    if lvls.size() > 0
+        for i = lvls.size() - 1 to 0
+            Level lv = lvls.get(i)
+            if lv.side == 0
+                bool kill = false
+                for q in lvls
+                    if q.fresh and q.top >= lv.bot and lv.top >= q.bot
+                        kill := true
+                        break
+                if kill
+                    f_delLevel(lv)
+                    lvls.remove(i)
+    for q in lvls
+        q.fresh := false
+
+if barstate.isconfirmed and showCtfIn and rg0 > 0 and body0 <= bodyMaxIn and wick0 >= wickMinIn
+    Level nl = Level.new()
+    nl.top := high
+    nl.bot := low
+    nl.side := 0
+    nl.score := 0
+    nl.born := bar_index
+    nl.avgB := nz(vAvg20[1])
+    nl.bx := box.new(bar_index, high, bar_index + rightOffIn, low, border_color = color.new(cFight, 50), border_width = 1, bgcolor = cFight, force_overlay = true)
+    nl.lb := label.new(bar_index + rightOffIn, hl2, "", style = label.style_none, textcolor = cText, size = size.small, force_overlay = true)
+    if midlineIn
+        nl.md := line.new(bar_index, hl2, bar_index + rightOffIn, hl2, color = color.new(cFight, 30), style = line.style_dotted, force_overlay = true)
+    lvls.push(nl)
+    if lvls.size() > maxKeepIn
+        f_delLevel(lvls.get(0))
+        lvls.remove(0)
 
 // ═══════════════════════════ NIVEAUX MULTI-TIMEFRAME ═══════════════════════════
 // Même logique calculée sur le TF supérieur, avec un proxy de delta (corps / range, mesuré
@@ -468,7 +422,7 @@ f_mtfEventPrev(int len, int avgLen) =>
 [t7, s7, b7, h7, l7, o7, c7, k7, a7] = request.security(syminfo.tickerid, tf7In, f_mtfEventPrev(swingLen, avgLenIn), lookahead = barmerge.lookahead_on)
 
 f_mtfHandle(bool en, string tf, int t, int tPrev, bool s, bool b, float h, float l, float o, float c, int sc, float a) =>
-    bool ok = en and timeframe.in_seconds(tf) > chartSec and barstate.isconfirmed and not na(t) and t != tPrev and sc >= minScoreIn
+    bool ok = en and timeframe.in_seconds(tf) > chartSec and barstate.isconfirmed and not na(t) and t != tPrev and sc >= 1
     if ok and s
         f_mtfAdd(-1, tf, h, l, o, c, sc, a)
     if ok and b
@@ -493,43 +447,10 @@ if barstate.isconfirmed
         m.dim := m.side == 1 ? close < m.bot : close > m.top
 
 // ═══════════════════════════ STOP LOSS TRIGGERS ═══════════════════════════
-// Hypothèse : balayage d'un pool de liquidité (ancien pivot) avec volume élevé puis rejet.
-//  - Au-dessus : les stops des vendeurs (achats au marché) sont déclenchés -> carburant baissier.
-//  - En dessous : les stops des acheteurs sont déclenchés -> carburant haussier.
-float pph = ta.pivothigh(high, poolLen, poolLen)
-float ppl = ta.pivotlow(low, poolLen, poolLen)
-var array<float> poolH = array.new<float>()
-var array<float> poolL = array.new<float>()
-bool slAbove = false
-bool slBelow = false
-if barstate.isconfirmed
-    if not na(pph)
-        poolH.push(pph)
-        if poolH.size() > 30
-            poolH.shift()
-    if not na(ppl)
-        poolL.push(ppl)
-        if poolL.size() > 30
-            poolL.shift()
-    bool bigVol = avgVol > 0 and barVol >= sweepMult * avgVol
-    float rng2 = high - low
-    if poolH.size() > 0
-        for i = poolH.size() - 1 to 0
-            float lvl = poolH.get(i)
-            if high > lvl
-                if close < lvl and bigVol and rng2 > 0 and (high - math.max(open, close)) >= 0.3 * rng2
-                    slAbove := true
-                poolH.remove(i)
-    if poolL.size() > 0
-        for i = poolL.size() - 1 to 0
-            float lvl = poolL.get(i)
-            if low < lvl
-                if close > lvl and bigVol and rng2 > 0 and (math.min(open, close) - low) >= 0.3 * rng2
-                    slBelow := true
-                poolL.remove(i)
-
-plotshape(showSlIn and slAbove, "SL trigger au-dessus (vendeurs stoppés)", shape.circle, location.abovebar, color.new(#ef4444, 0), size = size.tiny, force_overlay = true)
-plotshape(showSlIn and slBelow, "SL trigger en dessous (acheteurs stoppés)", shape.circle, location.belowbar, color.new(#22c55e, 0), size = size.tiny, force_overlay = true)
+// Mesuré sur TMM1 : ⛔ au-dessus d'une bougie haussière qui casse vers le haut, ✳️ sous une
+// bougie baissière qui casse vers le bas. Ici : cassure (clôture) d'un niveau vendeur ou acheteur.
+plotchar(showSlIn and slAbove, "SL trigger au-dessus (vendeurs stoppés)", "⛔", location.abovebar, color.new(#ef4444, 0), size = size.tiny, force_overlay = true)
+plotchar(showSlIn and slBelow, "SL trigger en dessous (acheteurs stoppés)", "✳", location.belowbar, color.new(#22c55e, 0), size = size.tiny, force_overlay = true)
 
 // ═══════════════════════════ AFFICHAGE (dernière barre) ═══════════════════════════
 if barstate.islast
@@ -550,7 +471,28 @@ if barstate.islast
         m.lb.set_text((m.side == 1 ? "▲ " : "▼ ") + f_tfLabel(m.tfl) + " | " + str.tostring(m.score))
         m.lb.set_textcolor(m.dim ? color.new(cText, 70) : cText)
         m.lb.set_tooltip("Niveau " + (m.side == 1 ? "ACHETEUR " : "VENDEUR ") + f_tfLabel(m.tfl) + "\nFlow score : " + str.tostring(m.score) + "\nFills : " + str.tostring(m.fills) + (m.dim ? "\nNon respecté actuellement (dim)" : ""))
-    for lv in lvls
+    // seuls les niveaux les plus proches du prix sont affichés (comme l'original)
+    array<bool> vis = array.new<bool>(lvls.size(), false)
+    for s in array.from(1, -1)
+        array<float> dist = array.new<float>()
+        array<int> idx = array.new<int>()
+        for [i, lv] in lvls
+            if lv.side == s
+                dist.push(s == 1 ? close - lv.top : lv.bot - close)
+                idx.push(i)
+        if dist.size() > 0
+            array<int> ord = dist.sort_indices(order.ascending)
+            for j = 0 to math.min(maxLvlIn, ord.size()) - 1
+                vis.set(idx.get(ord.get(j)), true)
+    for [i, lv] in lvls
+        if lv.side == 0
+            vis.set(i, showFightIn)
+    for [i, lv] in lvls
+        if not vis.get(i)
+            lv.bx.set_bgcolor(color(na))
+            lv.bx.set_border_color(color(na))
+            lv.lb.set_text("")
+            continue
         bool ov = false
         if lv.side != 0
             for m in mlv
@@ -566,7 +508,7 @@ if barstate.islast
         lv.bx.set_bgcolor(bg)
         lv.bx.set_border_color(color.new(bg, 50))
         lv.lb.set_xy(xL, (lv.top + lv.bot) / 2)
-        lv.lb.set_text(lv.side == 0 ? str.tostring(lv.score) : f_lvlText(lv.side, lv.score, lv.fills, ov))
+        lv.lb.set_text(lv.side == 0 ? "" : f_lvlText(lv.side, lv.score, lv.fills, ov))
         lv.lb.set_size(pr == 1 ? size.normal : size.small)
         lv.lb.set_textcolor(cText)
         lv.lb.set_tooltip(f_lvlTip(lv.side, lv.score, lv.fills, pr, lv.top, lv.bot))

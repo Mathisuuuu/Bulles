@@ -36,14 +36,14 @@ C'est le point clé du reverse engineering : un script Pine ne peut utiliser que
 
 | Composant | Ce que dit le guide | Mécanique la plus probable (implémentée) |
 |---|---|---|
-| **Niveaux acheteurs / vendeurs** | Où les gros intervenants placent leurs ordres, et leur force | Zones de **retournement (pivots / swings) validées par le flux** : niveau acheteur à un pivot bas si le delta de la jambe de rebond est positif, ou si des vendeurs agressifs ont été absorbés (delta négatif, gros volume, mais le prix tient). Symétrique pour les vendeurs. |
-| **Flow Score** | 1-9 faible, 10-99 normal, 100+ fort | Participation **relative** : `10 × volume moyen de la formation ÷ volume moyen des N dernières barres`. 10 = moyenne, ce qui donne naturellement l'échelle du guide. Quand une zone est re-défendue, les scores **se cumulent** (« force accumulée en attente »). |
-| **Fill Count** | Nombre de fois testé, absent = intact | Nombre de **retours du prix** dans la zone (une entrée = +1). Clôture au-delà du bord opposé = zone supprimée. |
-| **Niveaux gris** | Combat acheteurs / vendeurs, attendre la direction | Barre à **gros volume mais delta équilibré**. Devient acheteur ou vendeur selon le côté de la cassure. |
+| **Niveaux acheteurs / vendeurs** | Où les gros intervenants placent leurs ordres, et leur force | **Mesuré sur l'original (section 5 quinquies)** : zone = range exact d'une bougie à petit corps et longue mèche. Elle devient acheteuse ou vendeuse selon le côté où le prix sort, et disparaît quand une clôture passe au-delà du bord opposé. |
+| **Flow Score** | 1-9 faible, 10-99 normal, 100+ fort | `10 × volume entre la naissance et la confirmation ÷ volume moyen des 20 bougies précédentes`. Exact sur le cas observé en direct (113), faux sur les niveaux anciens : partie non décodée. |
+| **Fill Count** | Nombre de fois testé, absent = intact | Nombre de **retours du prix** dans la zone (une entrée = +1), confirmé en direct. Clôture au-delà du bord opposé = zone supprimée. |
+| **Niveaux gris** | Combat acheteurs / vendeurs, attendre la direction | **Mesuré** : toute nouvelle zone est grise (« en formation ») jusqu'à ce que le prix en sorte. Ce n'est pas une bougie à gros volume. |
 | **Icônes** | ◇ intact 100+, ◆ testé 100+, ⧉ overlap intact, ■ overlap testé | Reproduit tel quel. **Overlap** = un niveau du TF courant recouvre un niveau MTF actif du même côté. |
 | **Priorité** | 1 : overlap intact ou 300+ intact ; 2 : 100+ intact ; 3 : 10-99 intact | Reproduit (taille du label + infobulle). |
 | **Niveaux MTF** | Bord pointillé = début, plein = fin, label grisé = non respecté | Même détection sur 3m / 5m / 15m / 1H / 4H, sans repaint (`[1]` + `lookahead_on`), affichée en **colonne à droite** des prix comme sur les captures. Grisé = clôture au-delà du bord opposé. |
-| **Stop Loss Triggers** | Rouge au-dessus : vendeurs stoppés ; vert en dessous : acheteurs stoppés | **Balayage de liquidité** : la mèche dépasse un ancien pivot, la clôture revient à l'intérieur, avec volume élevé et longue mèche. |
+| **Stop Loss Triggers** | Rouge au-dessus : vendeurs stoppés ; vert en dessous : acheteurs stoppés | **Mesuré** : ⛔ sur bougie haussière qui casse vers le haut, ✳️ sur bougie baissière qui casse vers le bas. Implémenté comme la cassure d'un niveau vendeur ou acheteur. |
 | **True Price Comparison** | Participants actifs seulement ; divergence couleur TPC / bougie réelle | **Décodé sur l'original (section 5 quater)** : clôture = VWAP intrabar, ouverture = clôture précédente, couleur = VWAP en hausse ou en baisse. Mode par défaut « VWAP (original) ». Autre mode, « Delta cumulé » : **bougies de delta cumulé** (ouverture = CVD précédent, mèches = extrêmes intrabar). Delta de chaque bougie intrabar = volume × (clôture − ouverture) / (haut − bas), méthode mesurée la meilleure contre le vrai delta (section 5 ter). TPC rouge + bougie verte = absorption haussière, et l'inverse. |
 | **Règles personnelles** | Texte libre affiché sur le graphique | `input.text_area` + tableau. |
 | **Presets de couleurs** | Les couleurs manuelles ne s'appliquent qu'en mode « Customize » | Reproduit. |
@@ -109,7 +109,7 @@ Lecture seule de la liste des réglages des deux indicateurs installés sur le c
 
 **Installation** : TradingView > Pine Editor > coller le fichier > *Add to chart*. Pour la fidélité maximale, faites comme dans le guide : graphique 1 minute, TMM1 avec tous les MTF, TMM2 en moteur Live.
 
-**État de vérification (28/11/2026)** : les deux fichiers, dans leur version exacte (empreintes SHA-1 `da924c27ea99` pour TMM1 et `fe6088254ff4` pour TMM2, versions alignées après les parallèles des sections 5 bis, 5 ter et 5 quater), passent le compilateur Pine v6 de TradingView avec **0 erreur et 0 avertissement**. Contrôle du contrôle : une erreur volontaire ajoutée au code est bien signalée, puis disparaît une fois retirée.
+**État de vérification (28/11/2026)** : les deux fichiers, dans leur version exacte (empreintes SHA-1 `25666e39ad2a` pour TMM1 et `fe6088254ff4` pour TMM2, versions alignées après les parallèles des sections 5 bis à 5 quinquies), passent le compilateur Pine v6 de TradingView avec **0 erreur et 0 avertissement**. Contrôle du contrôle : une erreur volontaire ajoutée au code est bien signalée, puis disparaît une fois retirée.
 
 **Test sur graphique** (BTCUSDT 5 min, plan Basic, les deux scripts ensemble, originaux retirés le temps du test puis remis avec des réglages identiques) :
 
@@ -254,14 +254,47 @@ Nouveau réglage **Mode TPC** : « VWAP (original) » par défaut, « Delta cumu
 
 Les marqueurs de divergence dépendent seulement de la couleur. Ils sont donc identiques eux aussi.
 
-### Pas encore comparé
+## 5 quinquies. TMM1 : niveaux, flow score et SL triggers (28/11/2026)
 
-- **Niveaux, flow score, fill count, icônes, SL triggers.** L'original garde des niveaux sur une histoire bien plus longue que l'écran : 96 boîtes entre 55 981 et 60 380, pour un prix de 59 400. Les primitives sont lisibles (`_graphics._primitivesCollection` : `dwgboxes`, `dwglabels`, `dwglines`), mais leurs x sont des index à relier au temps.
-- **Réglage à corriger** : nos niveaux MTF 15m et 1H sont actifs par défaut, alors qu'ils sont désactivés sur l'original.
+**Méthode.** Les boîtes, labels et icônes de l'original ont été lus dans la page (`_graphics._primitivesCollection` : `dwgboxes`, `dwglabels`), puis un enregistreur a noté toutes les 5 s pendant environ 35 min les créations, changements et suppressions de zones. L'original calcule sur tout l'historique du serveur, pas seulement sur les bougies chargées : il affichait 18 niveaux entre 55 981 et 60 380, nés entre le 21 et le 28/11, pour un prix de 59 440. Chaque zone a été retrouvée dans 8 jours de bougies 1 min de Binance.
+
+### Ce que fait l'original (mesuré)
+
+| Élément | Constat |
+|---|---|
+| **Zone** | Le **range exact d'une seule bougie 1 min** : son plus haut et son plus bas, au centime près (18 zones sur 18). |
+| **Bougie d'origine** | Petit corps (≤ 0,33 du range dans 17 cas sur 18) et longue mèche d'un côté (≥ 0,5 du range dans 17 cas sur 18). Ce n'est **ni** une bougie à gros volume (plusieurs sont sous la moyenne), **ni** un pivot régulier, **ni** une bougie dont le côté suit le vrai delta. |
+| **Zone grise (« Forming Participants »)** | La zone naît grise à la clôture de sa bougie (vu en direct sur 16:21, 16:23, 16:25 et 16:33). Elle devient acheteuse si le prix s'en va par le haut, vendeuse par le bas, ou disparaît. Exemple : la zone grise de 16:23 est devenue acheteuse « 113 ◇ » à 16:29. |
+| **Côté** | Décidé après coup, par le côté où le prix sort. Les niveaux survivants sont donc tous acheteurs sous le prix et vendeurs au-dessus. |
+| **Flow score** | Zone de 16:23 : 10 × volume des bougies 16:24 à 16:28 / volume moyen des 20 bougies avant la naissance = **113,4, affiché 113**. Sur les niveaux anciens, cette formule ne retrouve pas les scores (288 affiché contre 218 à 297 selon la fenêtre). Partie **non décodée**. |
+| **Fill count** | +1 à chaque retour du prix dans la zone après en être sorti (◆ 1 à 16:30, ◆ 2 à 16:34, ◆ 3 à 16:36). Une mèche qui traverse sans clôture au-delà ne supprime pas le niveau. |
+| **Affichage** | Environ 9 niveaux par côté, les plus proches du prix. Au-delà, les zones existent toujours : elles clignotent quand une nouvelle zone apparaît. |
+| **SL triggers** | 18 icônes sur l'historique chargé : ⛔ toujours sur une bougie haussière qui casse vers le haut, ✳️ toujours sur une bougie baissière qui casse vers le bas. Ce n'est **pas** le « balayage puis rejet » supposé au départ. |
+
+### Règle reconstruite et validée par simulation
+
+Simulation sur 8 jours de BTCUSDT 1 min, comparée aux 18 niveaux affichés par l'original à 16:22 :
+
+1. Bougie avec corps ≤ 0,33 × range et plus longue mèche ≥ 0,5 × range : zone grise = son range.
+2. Première clôture au-dessus : niveau acheteur ; en dessous : vendeur. Sans sortie dans les 3 bougies suivantes, la zone est supprimée. Une zone confirmée efface les zones grises qui la chevauchent.
+3. Niveau supprimé à la clôture au-delà du bord opposé.
+
+**Résultat : les 18 niveaux de l'original sont tous retrouvés, avec le bon côté.** La règle en produit 53 en tout : l'original a donc un filtre de plus, non trouvé. Les essais n'ont rien donné de mieux : chevauchement, volume, distance de sortie, suppression à la mèche, nombre de retests.
+
+### Flow Map aligné (empreinte `25666e39ad2a`)
+
+- Les niveaux suivent la règle ci-dessus. Le flow score suit la formule mesurée en direct. Les SL triggers sont les cassures de niveaux (⛔ / ✳ comme l'original). Les niveaux multi-unités sont désactivés par défaut.
+- Paramètres retirés car inutiles : swing, confirmation par le flux, épaisseur de zone, score minimum, pivot et volume des SL triggers.
+- **Vérifié sur le graphique** : 17 des 18 niveaux de l'original sont présents, avec le bon côté. Le 18e (vendeur 59 506,83) a été cassé depuis par le prix, l'original l'aurait donc supprimé aussi. Les flow scores des niveaux anciens restent différents (par exemple 13 contre 288).
+
+### Limites
+
+- Un seul score observé en direct. La règle de résolution vient d'abord de la simulation : l'observation en direct suggère un délai un peu plus long sur 2 des 4 zones grises.
+- La comparaison en direct s'est arrêtée quand les originaux ont été retirés du graphique (vers 16:37).
 
 ## 6. Pour aller plus loin (et valider les hypothèses)
 
-1. Comparaison côte à côte avec l'original : faite pour TMM2 (section 5 bis) et pour la TPC de TMM1 (section 5 quater). Reste à comparer les niveaux, flow scores, fill counts et SL triggers de TMM1.
+1. Comparaison côte à côte avec l'original : faite pour TMM2 (section 5 bis) et pour la TPC de TMM1 (section 5 quater). Niveaux, fill counts et SL triggers de TMM1 : section 5 quinquies. Reste à décoder le flow score des niveaux anciens et le filtre qui écarte une partie des zones.
 2. ~~Lire la liste des paramètres de l'original~~ : fait (section 4 bis). Ils n'exposent aucun paramètre d'algorithme, donc le calibrage interne ne peut s'estimer que par comparaison visuelle.
 3. **Backtest des signaux** : taux de réaction des zones intactes vs testées, des PA bleues vs vertes / rouges, des SL triggers. C'est la seule façon de savoir si le « flow score » apporte quelque chose.
 
