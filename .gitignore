@@ -1,0 +1,8 @@
+# Données de comparaison générées
+comparaison/capture.json
+comparaison/trades.json
+comparaison/resultats.json
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

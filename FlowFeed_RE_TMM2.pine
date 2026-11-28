@@ -1,0 +1,508 @@
+//@version=6
+// =============================================================================
+//  FLOW FEED [RE]  -  reconstruction fonctionnelle de "TMM2 - The Feed"
+// -----------------------------------------------------------------------------
+//  Reverse engineering à partir du guide public (PDF) et de la doc Pine.
+//  Aucune ligne du script original (protégé) n'est reprise. Formules = HYPOTHÈSES.
+//
+//  Moteurs (déduits des contraintes décrites dans le guide) :
+//   - Live (tous plans)   : capture tick par tick avec `varip`. Ne marche qu'en
+//                           marché ouvert, rien en replay, historique perdu au
+//                           rechargement -> exactement le comportement décrit.
+//   - Footprint (Premium+): request.footprint() (janv. 2026, Premium/Ultimate),
+//                           fonctionne sur l'historique et en replay.
+//   - Intrabar            : repli sur request.security_lower_tf (tous plans).
+//  behind_chart = false remplace le "Visual Order > Bring to front" manuel du guide.
+// =============================================================================
+indicator("Flow Feed [RE]", shorttitle = "FlowFeedRE", overlay = true, behind_chart = false,
+  max_labels_count = 500, max_boxes_count = 500, max_lines_count = 500)
+
+// ═════════════════════════════════ INPUTS ═════════════════════════════════
+string G_ENG = "Candlestick Participants"
+string engineIn = input.string("Live (tous plans)", "Moteur", options = ["Live (tous plans)", "Intrabar (historique)", "Footprint (Premium+)"], group = G_ENG,
+  tooltip = "Live : temps réel uniquement. Footprint : plan Premium ou Ultimate requis. Intrabar : historique approximatif, tous plans.")
+string displayIn = input.string("Simplifié", "Affichage", options = ["In-Depth", "Simplifié", "Ultra simplifié"], group = G_ENG)
+int rowsBarIn = input.int(25, "Lignes par bougie", minval = 3, maxval = 100, group = G_ENG,
+  tooltip = "Le range de chaque bougie est découpé en lignes égales. L'original en utilise 25 (mesuré sur BTCUSDT 1m).")
+int rowTicksIn = input.int(0, "Ou grille fixe en ticks (0 = off)", minval = 0, group = G_ENG)
+int maxRowsIn = input.int(40, "Lignes max affichées par bougie (In-Depth)", minval = 5, maxval = 200, group = G_ENG)
+string ltfIn = input.timeframe("", "TF intrabar du moteur Intrabar (vide = auto)", group = G_ENG)
+int renderBarsIn = input.int(150, "Bougies traitées sur l'historique", minval = 5, maxval = 1000, group = G_ENG)
+int imbPctIn = input.int(300, "Seuil d'imbalance footprint (%)", minval = 100, group = G_ENG)
+
+string G_PA = "Private Auctions"
+bool showPaIn = input.bool(true, "Afficher", group = G_PA)
+string paModeIn = input.string("Vides (single prints)", "Détecteur", options = ["Vides (single prints)", "Imbalances empilées", "Les deux"], group = G_PA,
+  tooltip = "Vides : niveaux traversés sans échanges dans la bougie. Imbalances empilées : moteur Footprint uniquement.")
+string paSensIn = input.string("Normal", "Sensibilité", options = ["Sensible", "Normal", "Moins sensible"], group = G_PA,
+  tooltip = "Trois niveaux, comme l'original. Règle le seuil de vide et le nombre min d'imbalances empilées.")
+int minVoidIn = input.int(1, "Lignes vides consécutives min", minval = 1, group = G_PA)
+int paTrIn = input.int(85, "Transparence normale", minval = 0, maxval = 100, group = G_PA)
+int paTouchTrIn = input.int(93, "Transparence après contact", minval = 0, maxval = 100, group = G_PA)
+float voidFracIn = paSensIn == "Sensible" ? 0.25 : paSensIn == "Normal" ? 0.15 : 0.06
+int stackIn = paSensIn == "Sensible" ? 2 : paSensIn == "Normal" ? 3 : 4
+int paExtIn = input.int(20, "Extension des zones PA (barres)", minval = 1, maxval = 300, group = G_PA)
+int maxPaIn = input.int(25, "Zones PA actives max", minval = 1, maxval = 150, group = G_PA)
+
+string G_DB = "Live Transaction Flow"
+bool showDbIn = input.bool(true, "Dashboard", group = G_DB)
+string dbModeIn = input.string("Toutes les 10 s (original)", "Lignes du tableau", options = ["Toutes les 10 s (original)", "Transactions notables"], group = G_DB,
+  tooltip = "Original : une ligne toutes les 10 s (heure TradingView). Fond vert / rouge / gris selon que le prix a monté, baissé ou n'a pas bougé depuis la ligne précédente. Flow = volume échangé pendant ces 10 s.")
+int dbRowsIn = input.int(8, "Transactions affichées", minval = 3, maxval = 20, group = G_DB)
+float notableIn = input.float(3.0, "Transaction notable (x taille moyenne)", minval = 1.0, step = 0.5, group = G_DB)
+float minSizeIn = input.float(0.0, "Ou taille absolue >= (0 = off)", minval = 0.0, group = G_DB)
+string dbPosIn = input.string("Haut droite", "Position", options = ["Haut gauche", "Haut droite", "Bas gauche", "Bas droite"], group = G_DB)
+
+string G_TMA = "Trade Management Assistant"
+int tmaLenIn = input.int(14, "Longueur ATR", minval = 1, group = G_TMA)
+float tmaMultIn = input.float(1.0, "Multiplicateur", minval = 0.1, step = 0.1, group = G_TMA)
+bool ladderIn = input.bool(false, "Afficher l'échelle SL / TP1-TP3", group = G_TMA)
+int csLenIn = input.int(2, "Structure courte : longueur de pivot", minval = 1, maxval = 10, group = G_TMA)
+
+string G_COL = "Couleurs"
+color cBuyIn = input.color(#22c55e, "Acheteurs", group = G_COL)
+color cSellIn = input.color(#ef4444, "Vendeurs", group = G_COL)
+color cMaxIn = input.color(#facc15, "Max acheteurs / vendeurs (In-Depth)", group = G_COL)
+color cAgreeIn = input.color(#3b82f6, "PA d'accord (Agreement)", group = G_COL)
+color cNeutralIn = input.color(#9ca3af, "Neutre (delta nul, In-Depth)", group = G_COL)
+
+// ═════════════════════════════ PARAMÈTRES ═════════════════════════════
+bool useLive = engineIn == "Live (tous plans)"
+bool useLtf = engineIn == "Intrabar (historique)"
+bool useFp = engineIn == "Footprint (Premium+)"
+bool showPA = showPaIn and displayIn != "Ultra simplifié"
+bool inWindow = bar_index >= last_bar_index - renderBarsIn
+
+string sysType = syminfo.type
+int fpTicks = rowTicksIn > 0 ? rowTicksIn : sysType == "futures" ? 4 : sysType == "crypto" ? 50 : (sysType == "forex" or sysType == "cfd") ? 10 : 5
+bool dbTen = dbModeIn == "Toutes les 10 s (original)"
+// Lignes égales sur le range de la bougie (comme l'original) ou grille fixe en ticks.
+bool fixedRows = rowTicksIn > 0
+float fixRow = rowTicksIn * syminfo.mintick
+float barRow = math.max(syminfo.mintick, (high - low) / rowsBarIn)
+float rowSize = fixedRows ? fixRow : barRow
+float rowBase = fixedRows ? 0.0 : low
+
+// Numéro de ligne d'un prix dans la bougie courante.
+f_key(float p) =>
+    fixedRows ? math.floor(p / fixRow) : math.min(rowsBarIn - 1, math.max(0, math.floor((p - low) / barRow)))
+
+f_pos(string p) =>
+    switch p
+        "Haut gauche" => position.top_left
+        "Haut droite" => position.top_right
+        "Bas gauche" => position.bottom_left
+        => position.bottom_right
+
+// Formatage des volumes : format.volume arrondit à l'entier, ce qui affiche « 0 »
+// sur les marchés à volumes fractionnaires (crypto). On garde des décimales sous 100.
+f_vol(float v) =>
+    float a = math.abs(v)
+    na(v) ? "-" : a >= 100 ? str.tostring(v, format.volume) : a >= 1 ? str.tostring(v, "#.##") : a > 0 ? str.tostring(v, "#.####") : "0"
+
+// Ajoute (ou cumule) du volume acheteur / vendeur dans une ligne de prix.
+f_addRow(array<int> keys, array<float> buys, array<float> sells, int key, float b, float s) =>
+    int idx = keys.indexof(key)
+    if idx < 0
+        keys.push(key)
+        buys.push(b)
+        sells.push(s)
+    else
+        buys.set(idx, buys.get(idx) + b)
+        sells.set(idx, sells.get(idx) + s)
+    true
+
+// ═══════════════════════ MOTEUR LIVE (varip, tick par tick) ═══════════════════════
+// Chaque mise à jour temps réel : dv = volume - volume précédent, classé par la règle
+// du tick (prix en hausse = acheteur agressif, en baisse = vendeur agressif).
+// Limite : TradingView agrège plusieurs trades par mise à jour -> classification approchée.
+// Chaque mise à jour est gardée (prix, volume, côté) pour pouvoir la reclasser dans les lignes
+// quand le range de la bougie s'élargit.
+varip int lvBar = -1
+varip float lvLastPx = na
+varip float lvLastVol = 0.0
+varip int lvLastDir = 0
+varip bool lvPartial = false
+varip array<float> lvPx = array.new<float>()
+varip array<float> lvDv = array.new<float>()
+varip array<int> lvDir = array.new<int>()
+varip array<float> txPx = array.new<float>()
+varip array<float> txSz = array.new<float>()
+varip array<int> txSide = array.new<int>()
+varip array<int> txDiv = array.new<int>()
+varip float liveCvd = 0.0
+varip float avgDv = na
+// Tranches de 10 s du tableau (mode original).
+varip int slotId = -1
+varip float slotVol = 0.0
+varip float slotDelta = 0.0
+varip float lastRowPx = na
+varip float avgSlot = na
+
+f_pushTx(float px, float sz, int sd, int dvg) =>
+    txPx.unshift(px)
+    txSz.unshift(sz)
+    txSide.unshift(sd)
+    txDiv.unshift(dvg)
+    if txPx.size() > 20
+        txPx.pop()
+        txSz.pop()
+        txSide.pop()
+        txDiv.pop()
+    true
+
+if useLive and barstate.isrealtime
+    if bar_index != lvBar
+        bool firstEver = lvBar == -1
+        lvBar := bar_index
+        lvPx.clear()
+        lvDv.clear()
+        lvDir.clear()
+        // Script chargé en cours de bougie : le volume déjà échangé n'est pas attribuable.
+        lvPartial := firstEver
+        lvLastVol := firstEver ? volume : 0.0
+    // Une ligne par tranche de 10 s, créée à la première mise à jour de la tranche suivante.
+    // Fond = sens du prix depuis la ligne précédente (gris s'il n'a pas bougé), comme l'original.
+    // Police = divergence : prix monté alors que le delta de la tranche est vendeur (vert), ou l'inverse (rouge).
+    if dbTen
+        int sl = math.floor(timenow / 10000)
+        if slotId < 0
+            slotId := sl
+            lastRowPx := close
+        else if sl != slotId
+            slotId := sl
+            int sd = close > lastRowPx ? 1 : close < lastRowPx ? -1 : 0
+            int dvg = sd > 0 and slotDelta < 0 ? 1 : sd < 0 and slotDelta > 0 ? -1 : 0
+            f_pushTx(close, slotVol, sd, dvg)
+            avgSlot := na(avgSlot) ? slotVol : avgSlot + (slotVol - avgSlot) * 0.1
+            lastRowPx := close
+            slotVol := 0.0
+            slotDelta := 0.0
+    float dv = volume - lvLastVol
+    lvLastVol := volume
+    if dv > 0
+        int dir = na(lvLastPx) ? 0 : close > lvLastPx ? 1 : close < lvLastPx ? -1 : lvLastDir
+        if dir != 0
+            lvLastDir := dir
+        lvPx.push(close)
+        lvDv.push(dv)
+        lvDir.push(dir)
+        liveCvd += dir * dv
+        slotVol += dv
+        slotDelta += dir * dv
+        bool notable = (not na(avgDv) and dv >= notableIn * avgDv) or (minSizeIn > 0 and dv >= minSizeIn)
+        if not dbTen and notable and dir != 0
+            f_pushTx(close, dv, dir, 0)
+        avgDv := na(avgDv) ? dv : avgDv + (dv - avgDv) * 0.05
+    lvLastPx := close
+
+// ═══════════════════════ INSTANTANÉ DE LA BOUGIE (tous moteurs) ═══════════════════════
+array<int> sKey = array.new<int>()
+array<float> sBuy = array.new<float>()
+array<float> sSell = array.new<float>()
+array<bool> sBI = array.new<bool>()
+array<bool> sSI = array.new<bool>()
+float sRow = rowSize
+float sBase = rowBase
+bool sOk = false
+bool sPartial = false
+
+if useLive and barstate.isrealtime and lvBar == bar_index and lvPx.size() > 0
+    for i = 0 to lvPx.size() - 1
+        int d = lvDir.get(i)
+        float v = lvDv.get(i)
+        f_addRow(sKey, sBuy, sSell, f_key(lvPx.get(i)), d > 0 ? v : d == 0 ? v / 2 : 0.0, d < 0 ? v : d == 0 ? v / 2 : 0.0)
+    sOk := sKey.size() > 0
+    sPartial := lvPartial
+
+// Moteur Intrabar : le volume de chaque bougie intrabar est réparti sur les lignes [low, high]
+// qu'elle a couvertes, côté acheteur ou vendeur selon sa direction (règle du tick si doji).
+int chartSec = timeframe.in_seconds()
+string ltf = ltfIn != "" ? ltfIn : timeframe.from_seconds(math.min(chartSec, math.max(60, int(chartSec / 20))))
+[iO, iH, iL, iC, iV] = request.security_lower_tf(syminfo.tickerid, ltf, [open, high, low, close, volume], ignore_invalid_timeframe = true)
+
+if useLtf and inWindow and iC.size() > 0
+    float prevC = na
+    for i = 0 to iC.size() - 1
+        float o = iO.get(i)
+        float c = iC.get(i)
+        float v = nz(iV.get(i))
+        int dir = c > o ? 1 : c < o ? -1 : na(prevC) ? 0 : c > prevC ? 1 : c < prevC ? -1 : 0
+        prevC := c
+        int k1 = f_key(iH.get(i))
+        int k0 = math.max(f_key(iL.get(i)), k1 - 200)
+        float vPer = v / (k1 - k0 + 1)
+        for k = k0 to k1
+            f_addRow(sKey, sBuy, sSell, k, dir > 0 ? vPer : dir == 0 ? vPer / 2 : 0.0, dir < 0 ? vPer : dir == 0 ? vPer / 2 : 0.0)
+    sOk := sKey.size() > 0
+
+// Moteur Footprint (Premium / Ultimate). Si votre plan ne le permet pas et que le script
+// refuse de se charger, supprimez ce bloc de 12 lignes.
+footprint fp = na
+if useFp and inWindow
+    fp := request.footprint(fpTicks, 70, imbPctIn)
+if useFp and not na(fp)
+    float fr = fpTicks * syminfo.mintick
+    sRow := fr
+    sBase := 0.0
+    for row in fp.rows()
+        sKey.push(math.round(row.down_price() / fr))
+        sBuy.push(row.buy_volume())
+        sSell.push(row.sell_volume())
+        sBI.push(row.has_buy_imbalance())
+        sSI.push(row.has_sell_imbalance())
+    sOk := sKey.size() > 0
+
+// ═══════════════════════ CANDLESTICK PARTICIPANTS (rendu) ═══════════════════════
+var float avgMag = na
+
+f_bubble(float mag) =>
+    float r = na(avgMag) or avgMag <= 0 ? 1.0 : mag / avgMag
+    r < 0.6 ? size.tiny : r < 1.3 ? size.small : r < 2.5 ? size.normal : size.large
+
+// Max acheteurs = ligne au plus gros volume acheteur ; max vendeurs = ligne au plus gros
+// volume vendeur (et non le delta net), comme les bulles « Max Buyers / Max Sellers » de l'original.
+f_render(array<int> keys, array<float> buys, array<float> sells, float rs, float base) =>
+    int n = keys.size()
+    int iMaxB = -1
+    int iMaxS = -1
+    float maxB = 0.0
+    float maxS = 0.0
+    if n > 0
+        for i = 0 to n - 1
+            if buys.get(i) > maxB
+                maxB := buys.get(i)
+                iMaxB := i
+            if sells.get(i) > maxS
+                maxS := sells.get(i)
+                iMaxS := i
+        if displayIn == "In-Depth"
+            int shown = 0
+            for i = 0 to n - 1
+                if shown >= maxRowsIn
+                    break
+                float d = buys.get(i) - sells.get(i)
+                bool isMx = i == iMaxB or i == iMaxS
+                color bg = isMx ? color.new(cMaxIn, 10) : d > 0 ? color.new(cBuyIn, 75) : d < 0 ? color.new(cSellIn, 75) : color.new(cNeutralIn, 75)
+                color tc = isMx ? #111111 : d > 0 ? cBuyIn : d < 0 ? cSellIn : cNeutralIn
+                label.new(bar_index, base + (keys.get(i) + 0.5) * rs, f_vol(d), style = label.style_label_center, color = bg, textcolor = tc, size = size.tiny,
+                  tooltip = "Acheteurs : " + f_vol(buys.get(i)) + "\nVendeurs : " + f_vol(sells.get(i)) + "\nNet : " + f_vol(d))
+                shown += 1
+        else
+            if iMaxB >= 0
+                label.new(bar_index, base + (keys.get(iMaxB) + 0.5) * rs, "", style = label.style_circle, color = color.new(cBuyIn, 15), size = f_bubble(maxB),
+                  tooltip = "Max acheteurs : " + f_vol(maxB) + "\nVendeurs à ce niveau : " + f_vol(sells.get(iMaxB)))
+            if iMaxS >= 0
+                label.new(bar_index, base + (keys.get(iMaxS) + 0.5) * rs, "", style = label.style_circle, color = color.new(cSellIn, 15), size = f_bubble(maxS),
+                  tooltip = "Max vendeurs : " + f_vol(maxS) + "\nAcheteurs à ce niveau : " + f_vol(buys.get(iMaxS)))
+        // Ligne de prix estompée traversant chaque marqueur max.
+        if iMaxB >= 0
+            float y = base + (keys.get(iMaxB) + 0.5) * rs
+            line.new(bar_index - 1, y, bar_index + 2, y, color = color.new(cBuyIn, 60), width = 1)
+        if iMaxS >= 0
+            float y = base + (keys.get(iMaxS) + 0.5) * rs
+            line.new(bar_index - 1, y, bar_index + 2, y, color = color.new(cSellIn, 60), width = 1)
+    [iMaxB, iMaxS, maxB, maxS]
+
+if sOk
+    [mxB, mxS, mxBv, mxSv] = f_render(sKey, sBuy, sSell, sRow, sBase)
+    if barstate.isconfirmed
+        float mag = math.max(mxBv, mxSv)
+        avgMag := na(avgMag) ? mag : avgMag * 0.95 + mag * 0.05
+
+// ═══════════════════════════ PRIVATE AUCTIONS ═══════════════════════════
+// Hypothèse principale : niveaux à l'intérieur de la bougie que le prix a "sautés"
+// (aucun / quasi aucun échange = invisibles au moment du passage). Le prix tend à y revenir.
+//   Vert  = vide sous la clôture (acheteurs restants à servir -> support).
+//   Rouge = vide au-dessus de la clôture (vendeurs restants -> résistance).
+//   Bleu  = "Agreement" : les lignes juste au-dessus ET juste en dessous du vide ont un
+//           delta dans le même sens que la zone (les deux côtés sont d'accord).
+//   Estompé = touché une fois ; supprimé = entièrement retraversé ("réconcilié").
+type PA
+    box bx
+    float top
+    float bot
+    int side
+    bool agree = false
+    int touches = 0
+    int born
+
+var array<PA> pas = array.new<PA>()
+
+f_paColor(int side, bool agree, bool faded) =>
+    color base = agree ? cAgreeIn : side == 1 ? cBuyIn : cSellIn
+    color.new(base, faded ? paTouchTrIn : paTrIn)
+
+f_addPA(int side, float zt, float zb, bool agree) =>
+    bool dup = false
+    for p in pas
+        if p.side == side
+            float inter = math.min(zt, p.top) - math.max(zb, p.bot)
+            float thk = math.min(zt - zb, p.top - p.bot)
+            if thk > 0 and inter / thk >= 0.5
+                dup := true
+                break
+    if not dup
+        box b = box.new(bar_index, zt, bar_index + paExtIn, zb, border_width = 0, bgcolor = f_paColor(side, agree, false))
+        pas.push(PA.new(b, zt, zb, side, agree, 0, bar_index))
+        if pas.size() > maxPaIn
+            PA old = pas.shift()
+            old.bx.delete()
+    true
+
+f_detectPA(array<int> keys, array<float> buys, array<float> sells, array<bool> bi, array<bool> si, float rs, float base) =>
+    int n = keys.size()
+    float bd = 0.0
+    if n >= 3
+        int kMin = keys.min()
+        int kMax = keys.max()
+        int span = kMax - kMin + 1
+        for i = 0 to n - 1
+            bd += buys.get(i) - sells.get(i)
+        // 1) Vides (single prints) à l'intérieur de la bougie (extrêmes exclus).
+        //    Profil dense construit seulement si la bougie a un nombre de lignes raisonnable.
+        if paModeIn != "Imbalances empilées" and span >= 3 and span <= 1000
+            array<float> dV = array.new<float>(span, 0.0)
+            array<float> dD = array.new<float>(span, 0.0)
+            for i = 0 to n - 1
+                int jj = keys.get(i) - kMin
+                dV.set(jj, dV.get(jj) + buys.get(i) + sells.get(i))
+                dD.set(jj, dD.get(jj) + buys.get(i) - sells.get(i))
+            float avgRow = dV.sum() / span
+            int j = 1
+            while j < span - 1
+                if dV.get(j) <= voidFracIn * avgRow
+                    int s = j
+                    while j < span - 1 and dV.get(j) <= voidFracIn * avgRow
+                        j += 1
+                    int e = j - 1
+                    if e - s + 1 >= minVoidIn
+                        float zb = base + (kMin + s) * rs
+                        float zt = base + (kMin + e + 1) * rs
+                        int side = close > zt ? 1 : close < zb ? -1 : 0
+                        if side != 0
+                            float dBelow = dD.get(s - 1)
+                            float dAbove = dD.get(e + 1)
+                            bool agree = side == 1 ? (dBelow > 0 and dAbove > 0) : (dBelow < 0 and dAbove < 0)
+                            f_addPA(side, zt, zb, agree)
+                else
+                    j += 1
+        // 2) Imbalances empilées (footprint : lignes triées par prix croissant)
+        if paModeIn != "Vides (single prints)" and bi.size() == n
+            for ps = 0 to 1
+                int rs0 = -1
+                for i = 0 to n
+                    bool on = false
+                    if i < n
+                        on := ps == 0 ? bi.get(i) : si.get(i)
+                    if on and rs0 < 0
+                        rs0 := i
+                    if not on and rs0 >= 0
+                        if i - rs0 >= stackIn
+                            float zb = base + keys.get(rs0) * rs
+                            float zt = base + (keys.get(i - 1) + 1) * rs
+                            int side = ps == 0 ? 1 : -1
+                            bool agree = side == 1 ? (bd > 0 and close > open) : (bd < 0 and close < open)
+                            f_addPA(side, zt, zb, agree)
+                        rs0 := -1
+    bd
+
+// Mise à jour des zones existantes (touchée = estompée, retraversée = supprimée).
+if barstate.isconfirmed and pas.size() > 0
+    for i = pas.size() - 1 to 0
+        PA p = pas.get(i)
+        if p.born < bar_index
+            bool full = p.side == 1 ? low < p.bot : high > p.top
+            bool touch = p.side == 1 ? low <= p.top : high >= p.bot
+            if full
+                p.bx.delete()
+                pas.remove(i)
+            else if touch
+                p.touches += 1
+                p.bx.set_bgcolor(f_paColor(p.side, p.agree, true))
+
+if sOk and showPA and barstate.isconfirmed and not sPartial
+    f_detectPA(sKey, sBuy, sSell, sBI, sSI, sRow, sBase)
+
+// ═══════════════════════════ TMA + STRUCTURE COURTE (CS) ═══════════════════════════
+// TMA = ATR(14) x 1 tronqué au tick (mesuré en parallèle : écart max 0,01 avec l'original,
+// qui affiche 22,37 quand l'ATR vaut 22,378 -> troncature, pas arrondi).
+float tma = math.floor(ta.atr(tmaLenIn) * tmaMultIn / syminfo.mintick + 1e-9) * syminfo.mintick
+float csPH = ta.pivothigh(high, csLenIn, csLenIn)
+float csPL = ta.pivotlow(low, csLenIn, csLenIn)
+var float lastPH = na
+var float lastPL = na
+var int csDir = 0
+if not na(csPH)
+    lastPH := csPH
+if not na(csPL)
+    lastPL := csPL
+if not na(lastPH) and close > lastPH
+    csDir := 1
+else if not na(lastPL) and close < lastPL
+    csDir := -1
+
+// ═══════════════════════════ AFFICHAGE DERNIÈRE BARRE ═══════════════════════════
+var table db = table.new(f_pos(dbPosIn), 2, 24, border_width = 1, border_color = color.new(#000000, 100))
+var array<line> ladL = array.new<line>()
+var array<label> ladT = array.new<label>()
+
+if barstate.islast
+    for p in pas
+        p.bx.set_right(bar_index + paExtIn)
+    // Échelle TMA : SL à 1x, TP1-TP3 à 1x / 2x / 3x dans le sens de la structure courte.
+    for l in ladL
+        l.delete()
+    for t in ladT
+        t.delete()
+    ladL.clear()
+    ladT.clear()
+    if ladderIn and tma > 0
+        int d = csDir >= 0 ? 1 : -1
+        for k = 0 to 3
+            float y = k == 0 ? close - d * tma : close + d * k * tma
+            color c = k == 0 ? cSellIn : cBuyIn
+            ladL.push(line.new(bar_index + 1, y, bar_index + 10, y, color = color.new(c, 30), style = line.style_dashed))
+            ladT.push(label.new(bar_index + 10, y, k == 0 ? "SL" : "TP" + str.tostring(k), style = label.style_label_left, color = color(na), textcolor = c, size = size.small))
+    if showDbIn
+        db.clear(0, 0, 1, 23)
+        color hdr = liveCvd > 0 ? color.new(cBuyIn, 20) : liveCvd < 0 ? color.new(cSellIn, 20) : #374151
+        db.cell(0, 0, "Transaction", bgcolor = hdr, text_color = color.white, text_size = size.small)
+        db.cell(1, 0, "Flow", bgcolor = hdr, text_color = color.white, text_size = size.small)
+        int r = 1
+        if not useLive
+            db.cell(0, r, "Flux live : choisir le moteur Live", text_color = color.gray, text_size = size.tiny)
+            r += 1
+        else if not barstate.isrealtime
+            db.cell(0, r, "En attente de données live", text_color = color.gray, text_size = size.tiny)
+            db.cell(1, r, "replay / fermé", text_color = color.gray, text_size = size.tiny)
+            r += 1
+        else
+            int nTx = math.min(dbRowsIn, txPx.size())
+            if nTx == 0
+                db.cell(0, r, dbTen ? "Première tranche de 10 s en cours" : "Aucune transaction notable", text_color = color.gray, text_size = size.tiny)
+                r += 1
+            else
+                for i = 0 to nTx - 1
+                    float px = txPx.get(i)
+                    int sd = txSide.get(i)
+                    // Mode 10 s : divergence calculée sur la tranche (prix contre delta).
+                    // Mode notable : police verte si vendeurs agressifs mais prix monté ensuite, rouge pour l'inverse.
+                    float after = i == 0 ? close : txPx.get(i - 1)
+                    int dvg = dbTen ? txDiv.get(i) : sd < 0 and after > px ? 1 : sd > 0 and after < px ? -1 : 0
+                    color fnt = dvg > 0 ? #4ade80 : dvg < 0 ? #f87171 : color.white
+                    color bgc = sd > 0 ? color.new(cBuyIn, 25) : sd < 0 ? color.new(cSellIn, 25) : color.new(cNeutralIn, 40)
+                    db.cell(0, r, "$" + str.tostring(px, format.mintick), bgcolor = bgc, text_color = fnt, text_size = size.small)
+                    // Dégradé selon la taille relative (l'original expose des couleurs "Buy / Sell Gradient").
+                    float refSz = dbTen ? avgSlot * 3 : avgDv * notableIn * 3
+                    float inten = na(refSz) or refSz <= 0 ? 0.5 : math.min(txSz.get(i) / refSz, 1.0)
+                    color gbase = sd > 0 ? cBuyIn : sd < 0 ? cSellIn : cNeutralIn
+                    db.cell(1, r, f_vol(txSz.get(i)), bgcolor = color.from_gradient(inten, 0, 1, color.new(gbase, 80), color.new(gbase, 20)), text_color = fnt, text_size = size.small)
+                    r += 1
+        db.cell(0, r, "TMA: " + str.tostring(tma, format.mintick), bgcolor = #1f2937, text_color = color.white, text_size = size.small)
+        db.cell(1, r, csDir > 0 ? "CS ▲" : csDir < 0 ? "CS ▼" : "CS -", bgcolor = #1f2937, text_color = csDir > 0 ? cBuyIn : csDir < 0 ? cSellIn : color.gray, text_size = size.small)
+        if useFp and na(fp)
+            db.cell(0, r + 1, "Footprint indisponible (plan / données)", text_color = color.orange, text_size = size.tiny)
+
+alertcondition(ta.change(csDir) != 0 and csDir == 1, "CS haussier", "Structure courte haussière")
+alertcondition(ta.change(csDir) != 0 and csDir == -1, "CS baissier", "Structure courte baissière")
