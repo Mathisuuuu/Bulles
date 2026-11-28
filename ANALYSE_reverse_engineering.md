@@ -44,7 +44,7 @@ C'est le point clé du reverse engineering : un script Pine ne peut utiliser que
 | **Priorité** | 1 : overlap intact ou 300+ intact ; 2 : 100+ intact ; 3 : 10-99 intact | Reproduit (taille du label + infobulle). |
 | **Niveaux MTF** | Bord pointillé = début, plein = fin, label grisé = non respecté | Même détection sur 3m / 5m / 15m / 1H / 4H, sans repaint (`[1]` + `lookahead_on`), affichée en **colonne à droite** des prix comme sur les captures. Grisé = clôture au-delà du bord opposé. |
 | **Stop Loss Triggers** | Rouge au-dessus : vendeurs stoppés ; vert en dessous : acheteurs stoppés | **Balayage de liquidité** : la mèche dépasse un ancien pivot, la clôture revient à l'intérieur, avec volume élevé et longue mèche. |
-| **True Price Comparison** | Participants actifs seulement ; divergence couleur TPC / bougie réelle | **Bougies de delta cumulé** (ouverture = CVD précédent, mèches = extrêmes intrabar). Delta de chaque bougie intrabar = volume × (clôture − ouverture) / (haut − bas), méthode mesurée la meilleure contre le vrai delta (section 5 ter). TPC rouge + bougie verte = absorption haussière, et l'inverse. |
+| **True Price Comparison** | Participants actifs seulement ; divergence couleur TPC / bougie réelle | **Décodé sur l'original (section 5 quater)** : clôture = VWAP intrabar, ouverture = clôture précédente, couleur = VWAP en hausse ou en baisse. Mode par défaut « VWAP (original) ». Autre mode, « Delta cumulé » : **bougies de delta cumulé** (ouverture = CVD précédent, mèches = extrêmes intrabar). Delta de chaque bougie intrabar = volume × (clôture − ouverture) / (haut − bas), méthode mesurée la meilleure contre le vrai delta (section 5 ter). TPC rouge + bougie verte = absorption haussière, et l'inverse. |
 | **Règles personnelles** | Texte libre affiché sur le graphique | `input.text_area` + tableau. |
 | **Presets de couleurs** | Les couleurs manuelles ne s'appliquent qu'en mode « Customize » | Reproduit. |
 | **« 18-23 étapes calibrées par marché »** | Pile de validation par marché | Le plus plausible : un **jeu de paramètres par type d'actif** (futures, actions, crypto, forex), lu via `syminfo.type`. Reproduit (« Profil de marché »). |
@@ -109,7 +109,7 @@ Lecture seule de la liste des réglages des deux indicateurs installés sur le c
 
 **Installation** : TradingView > Pine Editor > coller le fichier > *Add to chart*. Pour la fidélité maximale, faites comme dans le guide : graphique 1 minute, TMM1 avec tous les MTF, TMM2 en moteur Live.
 
-**État de vérification (28/11/2026)** : les deux fichiers, dans leur version exacte (empreintes SHA-1 `044b373993c4` pour TMM1 et `fe6088254ff4` pour TMM2, versions alignées après les parallèles des sections 5 bis et 5 ter), passent le compilateur Pine v6 de TradingView avec **0 erreur et 0 avertissement**. Contrôle du contrôle : une erreur volontaire ajoutée au code est bien signalée, puis disparaît une fois retirée.
+**État de vérification (28/11/2026)** : les deux fichiers, dans leur version exacte (empreintes SHA-1 `da924c27ea99` pour TMM1 et `fe6088254ff4` pour TMM2, versions alignées après les parallèles des sections 5 bis, 5 ter et 5 quater), passent le compilateur Pine v6 de TradingView avec **0 erreur et 0 avertissement**. Contrôle du contrôle : une erreur volontaire ajoutée au code est bien signalée, puis disparaît une fois retirée.
 
 **Test sur graphique** (BTCUSDT 5 min, plan Basic, les deux scripts ensemble, originaux retirés le temps du test puis remis avec des réglages identiques) :
 
@@ -209,9 +209,59 @@ Le flux temps réel (règle du tick sur les mises à jour, comme le moteur Live 
 
 Ces limites valent aussi pour l'original : sa liste de fonctions ne contient ni footprint ni données temps réel spéciales (section 4 bis), donc il ne dispose pas de plus d'information que nous. Pour mesurer vraiment l'absorption, il faut le vrai côté des transactions (footprint Premium+, bougies en secondes, ou un flux externe comme celui de Binance).
 
+## 5 quater. TMM1 original contre Flow Map, côte à côte (plan Essential, 28/11/2026)
+
+Avec le plan Essential (40 s de calcul au lieu de 0,5 s), **TMM1 original calcule** sur BTCUSDT 1, 5 et 15 min. Réglages vérifiés identiques à ceux de la section 4 bis (MTF tous désactivés, triggers « Icon Pair 1 », TPC activée, calcul rapide désactivé).
+
+### La TPC n'est pas un delta : c'est un VWAP
+
+Les quatre séries de la TPC (ouverture, haut, bas, clôture) ont été lues sur environ 300 bougies par unité de temps et confrontées aux bougies réelles et aux bougies 1 min de Binance :
+
+| Élément | Formule trouvée | Précision |
+|---|---|---|
+| Ouverture | clôture TPC précédente | 301 / 302 |
+| Couleur | vert si clôture TPC > ouverture TPC | 302 / 302 |
+| Clôture, graphique 1 min | 0,494 × haut + 0,506 × bas | exacte (écart max 7·10⁻¹² sur 301 bougies) |
+| Clôture, 5 min | VWAP des bougies 1 min, chacune au point 0,494 H + 0,506 L | R² = 0,9998, écart moyen 0,34 % du range |
+| Bas, 1 min | 0,246 × haut + 0,754 × bas | exacte |
+| Haut, 1 min | 0,742 (ou 0,738) × haut + reste × bas | deux régimes, écart ≤ 0,004 × range |
+| Haut et bas, 5 min | **non décodés exactement**. Meilleure forme : VWAP ± 0,86 × semi-écart-type conditionnel du volume | écart moyen ≈ 4 % du range |
+
+Conséquences :
+- **Graphique 1 min** : l'intrabar est aussi en 1 min, donc une seule bougie. La TPC n'est alors qu'une transformation fixe du haut et du bas. Elle **ne contient aucune information de flux** : la couleur dit seulement si le milieu de la bougie monte ou descend.
+- **Unités plus grandes** : la couleur dit si le **VWAP de la bougie** monte ou descend par rapport au VWAP de la bougie précédente. Le « participants actifs seulement » du guide ne correspond à rien de mesurable : aucun côté acheteur ou vendeur n'intervient.
+
+### Justesse contre le vrai delta Binance (299 bougies 5 min)
+
+| Mesure | TMM1 original | Flow Map, mode delta |
+|---|---|---|
+| Couleur TPC = signe du vrai delta | 62,5 % | **66,2 %** |
+| Signaux « TPC opposée à la bougie » | 91 alertes, 46 % justes | 34 alertes, **56 %** justes |
+| Référence : couleur de la bougie elle-même | 64,9 % | |
+| Référence : part des vraies divergences | 35 % | |
+
+La TPC de l'original fait **moins bien que la simple couleur de la bougie**. Notre delta corps / range fait un peu mieux.
+
+### Flow Map aligné (empreinte `da924c27ea99`)
+
+Nouveau réglage **Mode TPC** : « VWAP (original) » par défaut, « Delta cumulé » en option. Mesuré sur le graphique, à côté de l'original :
+
+| Unité | Couleur identique | Écart moyen de la clôture |
+|---|---|---|
+| 1 min | **300 / 300** | 0 |
+| 5 min | **301 / 301** | 0,34 % du range |
+| 15 min | 99,7 % | 0,43 % du range |
+
+Les marqueurs de divergence dépendent seulement de la couleur. Ils sont donc identiques eux aussi.
+
+### Pas encore comparé
+
+- **Niveaux, flow score, fill count, icônes, SL triggers.** L'original garde des niveaux sur une histoire bien plus longue que l'écran : 96 boîtes entre 55 981 et 60 380, pour un prix de 59 400. Les primitives sont lisibles (`_graphics._primitivesCollection` : `dwgboxes`, `dwglabels`, `dwglines`), mais leurs x sont des index à relier au temps.
+- **Réglage à corriger** : nos niveaux MTF 15m et 1H sont actifs par défaut, alors qu'ils sont désactivés sur l'original.
+
 ## 6. Pour aller plus loin (et valider les hypothèses)
 
-1. ~~Comparaison côte à côte avec l'original~~ : faite pour TMM2 (section 5 bis). Impossible pour TMM1 sur ce compte (section 5 ter). Avec un plan qui laisse calculer l'original, il faudrait comparer ses niveaux, flow scores, SL triggers et bougies TPC aux nôtres, et ses bougies TPC au vrai delta Binance.
+1. Comparaison côte à côte avec l'original : faite pour TMM2 (section 5 bis) et pour la TPC de TMM1 (section 5 quater). Reste à comparer les niveaux, flow scores, fill counts et SL triggers de TMM1.
 2. ~~Lire la liste des paramètres de l'original~~ : fait (section 4 bis). Ils n'exposent aucun paramètre d'algorithme, donc le calibrage interne ne peut s'estimer que par comparaison visuelle.
 3. **Backtest des signaux** : taux de réaction des zones intactes vs testées, des PA bleues vs vertes / rouges, des SL triggers. C'est la seule façon de savoir si le « flow score » apporte quelque chose.
 

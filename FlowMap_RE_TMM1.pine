@@ -65,8 +65,10 @@ int poolLenIn = input.int(0, "Pivot de liquidité (0 = swing)", minval = 0, maxv
 float sweepMultIn = input.float(0.0, "Volume min (x moyenne, 0 = profil)", minval = 0.0, step = 0.1, group = G_SL)
 
 string G_TPC = "True Price Comparison"
-bool showTpcIn = input.bool(true, "Bougies TPC (delta cumulé)", group = G_TPC)
-string tpcResetIn = input.string("Session", "Remise à zéro", options = ["Session", "Semaine", "Jamais"], group = G_TPC)
+bool showTpcIn = input.bool(true, "Bougies TPC", group = G_TPC)
+string tpcModeIn = input.string("VWAP (original)", "Mode TPC", options = ["VWAP (original)", "Delta cumulé"], group = G_TPC,
+     tooltip = "VWAP (original) : reproduit TMM1 mesuré sur BTCUSDT (clôture = VWAP intrabar, ouverture = clôture précédente, couleur = VWAP en hausse ou en baisse). Couleur juste contre le vrai delta Binance : 62,5 % en 5 min. Delta cumulé : delta estimé corps / range, 66,2 % sur les mêmes bougies.")
+string tpcResetIn = input.string("Session", "Remise à zéro (delta cumulé)", options = ["Session", "Semaine", "Jamais"], group = G_TPC)
 bool tpcDivIn = input.bool(true, "Marquer TPC rouge + bougie verte / TPC verte + bougie rouge", group = G_TPC)
 
 string G_COL = "Couleurs"
@@ -165,6 +167,47 @@ else
 float barDelta = buyV - sellV
 float barVol = buyV + sellV
 bool usingProxy = nIb == 0
+
+// TPC façon TMM1 (mesuré, section 5 quater du rapport) : clôture = VWAP des intrabar au point
+// 0,494 H + 0,506 L (exact sur une bougie seule) ; mèches = VWAP +/- 0,86 x semi-écart-type
+// conditionnel du volume (volume réparti uniformément sur le range de chaque intrabar).
+f_semi(float a, float b, float c, float v, bool up) =>
+    // masse et moment d'ordre 2 autour de c de la part au-dessus (up) ou en dessous de c
+    float m = 0.0
+    float s2 = 0.0
+    if b <= a
+        if (up and a > c) or (not up and a <= c)
+            m := v
+            s2 := v * (a - c) * (a - c)
+    else
+        float lo = up ? math.max(a, c) : a
+        float hi = up ? b : math.min(b, c)
+        if hi > lo
+            m := v * (hi - lo) / (b - a)
+            s2 := v / (b - a) * (math.pow(hi - c, 3) - math.pow(lo - c, 3)) / 3
+    [m, math.abs(s2)]
+
+float vwNum = 0.0
+float vwDen = 0.0
+if nIb > 0
+    for i = 0 to nIb - 1
+        float v = nz(ibV.get(i))
+        vwNum += v * (0.494 * ibH.get(i) + 0.506 * ibL.get(i))
+        vwDen += v
+float vwapBar = vwDen > 0 ? vwNum / vwDen : 0.494 * high + 0.506 * low
+float mUp = 0.0, float sUp = 0.0, float mDn = 0.0, float sDn = 0.0
+if nIb > 0
+    for i = 0 to nIb - 1
+        float v = nz(ibV.get(i))
+        [mu, su] = f_semi(ibL.get(i), ibH.get(i), vwapBar, v, true)
+        [md, sd] = f_semi(ibL.get(i), ibH.get(i), vwapBar, v, false)
+        mUp += mu, sUp += su, mDn += md, sDn += sd
+else
+    [mu, su] = f_semi(low, high, vwapBar, 1.0, true)
+    [md, sd] = f_semi(low, high, vwapBar, 1.0, false)
+    mUp := mu, sUp := su, mDn := md, sDn := sd
+float vwapHi = vwapBar + (mUp > 0 ? 0.86 * math.sqrt(sUp / mUp) : 0.0)
+float vwapLo = vwapBar - (mDn > 0 ? 0.86 * math.sqrt(sDn / mDn) : 0.0)
 
 float atr = ta.atr(14)
 float avgVol = ta.sma(barVol, avgLenIn)
@@ -536,19 +579,22 @@ if barstate.islast
 bool newSess = session.isfirstbar
 bool newWeek = timeframe.change("W")
 bool doReset = tpcResetIn == "Session" ? (timeframe.isintraday and newSess) : tpcResetIn == "Semaine" ? (chartSec < 604800 and newWeek) : false
+bool tpcVwap = tpcModeIn == "VWAP (original)"
 var float cvdClose = 0.0
-float tpcOpen = doReset ? 0.0 : cvdClose
-float tpcClose = tpcOpen + barDelta
-float tpcHigh = tpcOpen + runHi
-float tpcLow = tpcOpen + runLo
-cvdClose := tpcClose
+var float prevVwap = na
+float tpcOpen = tpcVwap ? nz(prevVwap, vwapBar) : doReset ? 0.0 : cvdClose
+float tpcClose = tpcVwap ? vwapBar : tpcOpen + barDelta
+float tpcHigh = tpcVwap ? vwapHi : tpcOpen + runHi
+float tpcLow = tpcVwap ? vwapLo : tpcOpen + runLo
+cvdClose := tpcOpen + barDelta
+prevVwap := vwapBar
 
 bool tpcUp = tpcClose >= tpcOpen
 bool absBull = not tpcUp and close > open   // vendeurs actifs, acheteurs passifs ont absorbé, clôture haussière
 bool absBear = tpcUp and close < open       // acheteurs actifs, vendeurs passifs ont absorbé, clôture baissière
 color tpcCol = tpcUp ? #22c55e : #ef4444
 plotcandle(showTpcIn ? tpcOpen : na, showTpcIn ? tpcHigh : na, showTpcIn ? tpcLow : na, showTpcIn ? tpcClose : na, "True Price Comparison", color = tpcCol, wickcolor = tpcCol, bordercolor = tpcCol)
-hline(0, "Zéro", color.new(color.gray, 50), hline.style_dotted)
+hline(0, "Zéro", color.new(color.gray, 50), hline.style_dotted, display = tpcModeIn == "VWAP (original)" ? display.none : display.all)
 plotshape(tpcDivIn and absBull, "TPC rouge + bougie verte", shape.triangleup, location.bottom, color.new(#22c55e, 0), size = size.tiny)
 plotshape(tpcDivIn and absBear, "TPC verte + bougie rouge", shape.triangledown, location.top, color.new(#ef4444, 0), size = size.tiny)
 
