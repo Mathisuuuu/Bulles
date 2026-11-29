@@ -15,13 +15,10 @@ indicator("Flow Map [RE]", shorttitle = "FlowMap RE", overlay = false,
 
 // ═════════════════════════════════ INPUTS ═════════════════════════════════
 string G_GEN = "Général / calibration"
-string profileIn = input.string("Auto", "Profil de marché", options = ["Auto", "Futures", "Actions", "Crypto", "Forex/CFD"], group = G_GEN,
-  tooltip = "Le guide évoque une pile de validation propre à chaque marché. Ici : un jeu de paramètres par type d'actif.")
 string ltfIn = input.timeframe("", "TF intrabar du delta (vide = auto)", group = G_GEN,
   tooltip = "Sert à classer le volume en acheteur / vendeur. Les TF en secondes exigent un plan Premium+.")
 string deltaMethIn = input.string("Corps / range", "Méthode du delta", options = ["Corps / range", "Direction de la bougie"], group = G_GEN,
   tooltip = "Corps / range : part acheteuse = volume x (clôture - ouverture) / (haut - bas) de chaque bougie intrabar. Mesuré contre le vrai delta Binance (BTCUSDT, 4 jours) : corrélation 0,47 contre 0,35 pour la direction en 1 min, 0,46 contre 0,34 en 5 min.")
-int swingIn = input.int(0, "Longueur de swing MTF (0 = profil)", minval = 0, maxval = 50, group = G_GEN)
 int avgLenIn = input.int(50, "Fenêtre de normalisation MTF (barres)", minval = 10, maxval = 500, group = G_GEN)
 
 string G_LVL = "Niveaux - timeframe courant"
@@ -29,9 +26,9 @@ bool showCtfIn = input.bool(true, "Niveaux acheteurs / vendeurs", group = G_LVL)
 bool showFightIn = input.bool(true, "Niveaux en formation (gris)", group = G_LVL)
 float bodyMaxIn = input.float(0.33, "Corps max de la bougie (x range)", minval = 0.05, maxval = 1.0, step = 0.01, group = G_LVL,
   tooltip = "Mesuré sur TMM1 : une zone naît sur une bougie à petit corps et longue mèche.")
-float wickMinIn = input.float(0.5, "Plus longue mèche min (x range)", minval = 0.0, maxval = 1.0, step = 0.05, group = G_LVL)
-int formMaxIn = input.int(3, "Bougies max pour confirmer une zone grise", minval = 1, maxval = 50, group = G_LVL)
-int maxLvlIn = input.int(9, "Niveaux affichés par côté (les plus proches)", minval = 1, maxval = 40, group = G_LVL)
+float wickMinIn = input.float(0.48, "Plus longue mèche min (x range)", minval = 0.0, maxval = 1.0, step = 0.01, group = G_LVL, tooltip = "Mesuré : l'original garde une bougie à 0,4986 (20:37), donc le seuil est un peu sous 0,5.")
+int decideIn = input.int(5, "Bougies avant décision d'une zone grise", minval = 1, maxval = 50, group = G_LVL, tooltip = "Mesuré en direct sur 23 zones de l'original : la zone grise prend sa couleur (ou disparaît) à la clôture de la 5e bougie après sa naissance. Côté = première clôture hors de la zone ; zone supprimée s'il n'y en a aucune ou si une clôture passe ensuite de l'autre côté.")
+int maxLvlIn = input.int(10, "Niveaux affichés par côté (les plus proches)", minval = 1, maxval = 40, group = G_LVL)
 int maxKeepIn = input.int(200, "Zones gardées en mémoire", minval = 20, maxval = 450, group = G_LVL)
 int rightOffIn = input.int(15, "Extension à droite du prix (barres)", minval = 1, maxval = 300, group = G_LVL)
 bool closerLblIn = input.bool(false, "Rapprocher les labels", group = G_LVL)
@@ -61,6 +58,11 @@ float overlapIn = input.float(0.3, "Chevauchement min pour un 'Overlap'", minval
 
 string G_SL = "Stop Loss Triggers"
 bool showSlIn = input.bool(true, "Afficher", group = G_SL)
+int slLbIn = input.int(40, "Nouveau plus haut / bas sur (bougies)", minval = 1, maxval = 200, group = G_SL, tooltip = "La bougie doit faire un nouveau plus haut (ou plus bas) sur cette période, clôturer dans son sens avec un gros corps, et avoir un range au moins égal à 1,25 fois la moyenne des 20 bougies précédentes. Une bougie à très gros volume (5 fois la moyenne des 10) déclenche aussi, quel que soit son corps.")
+float slBodyIn = input.float(0.6, "Corps min (part du range)", minval = 0.0, maxval = 1.0, step = 0.05, group = G_SL)
+float slVolIn = input.float(0.0, "Volume min (x moyenne 10)", minval = 0.0, maxval = 10.0, step = 0.1, group = G_SL)
+float slRangeIn = input.float(1.25, "Range min (x moyenne 20)", minval = 0.0, maxval = 10.0, step = 0.05, group = G_SL)
+float slVolStrongIn = input.float(5.0, "Volume fort (x moyenne 10), déclenche seul", minval = 0.0, maxval = 50.0, step = 0.5, group = G_SL, tooltip = "0 = désactivé.")
 
 string G_TPC = "True Price Comparison"
 bool showTpcIn = input.bool(true, "Bougies TPC", group = G_TPC)
@@ -81,18 +83,6 @@ string G_RUL = "Règles de trading personnelles"
 bool showRulesIn = input.bool(true, "Afficher mes règles sur le graphique", group = G_RUL)
 string rulesIn = input.text_area("1. Accord de tous les signaux, sinon j'attends.\n2. Stop >= 1x TMA. TP1 = 1x, TP2 = 2x, TP3 = 3x TMA.\n3. Stop au break-even après TP1.\n4. Jamais contre un niveau opposé.", "Mes règles", group = G_RUL)
 string rulesPosIn = input.string("Bas gauche", "Position", options = ["Haut gauche", "Haut droite", "Bas gauche", "Bas droite"], group = G_RUL)
-
-// ═══════════════════════ PROFIL PAR MARCHÉ (calibration) ══════════════════════
-string sysType = syminfo.type
-string prof = profileIn != "Auto" ? profileIn : sysType == "futures" ? "Futures" : sysType == "crypto" ? "Crypto" : (sysType == "forex" or sysType == "cfd") ? "Forex/CFD" : "Actions"
-
-int P_SWING = switch prof
-    "Futures" => 5
-    "Crypto" => 6
-    "Forex/CFD" => 6
-    => 5
-
-int swingLen = swingIn > 0 ? swingIn : P_SWING
 
 // ═════════════════════════════════ COULEURS ═════════════════════════════════
 bool customCol = presetIn == "Personnaliser mes couleurs"
@@ -208,6 +198,9 @@ type Level
     float volAcc = 0.0      // volume cumulé depuis la naissance (flow score)
     float avgB = 0.0        // volume moyen des 20 bougies avant la naissance
     bool fresh = false      // confirmé sur la bougie en cours
+    int pend = 0            // côté de confirmation en attente (traité de la plus ancienne à la plus récente)
+    int dec = 0             // côté de la première clôture hors de la zone
+    bool opp = false        // une clôture est ensuite passée de l'autre côté
 
 type MtfLevel
     box bx
@@ -220,7 +213,6 @@ type MtfLevel
     int score
     int fills = 0
     bool inside = false
-    bool dim = false
     string tfl
     int born
 
@@ -245,10 +237,11 @@ f_priority(int score, int fills, bool overlap) =>
 
 // Anatomie du label (guide p.3) : acheteur = score au-dessus / fills dessous, vendeur = inversé.
 f_lvlText(int side, int score, int fills, bool overlap) =>
-    string icon = overlap ? (fills == 0 ? "⧉" : "■") : score >= 100 ? (fills == 0 ? "◇" : "◆") : ""
+    // Vu en direct (20:22-20:25) : zone en chevauchement = « ⧉ » puis « ▣ 1 » au premier retour, score affiché quand même (32).
+    string icon = overlap ? (fills == 0 ? "⧉" : "▣") : score >= 100 ? (fills == 0 ? "◇" : "◆") : ""
     string fl = fills > 0 ? (textLblIn ? "Fills " : "") + str.tostring(fills) : ""
     string small = str.trim(icon + " " + fl)
-    string big = overlap ? "" : (textLblIn ? "Score " : "") + str.tostring(score)
+    string big = (textLblIn ? "Score " : "") + str.tostring(score)
     string l1 = side == -1 ? small : big
     string l2 = side == -1 ? big : small
     l1 == "" ? l2 : l2 == "" ? l1 : l1 + "\n" + l2
@@ -273,15 +266,15 @@ f_delMtf(MtfLevel m) =>
 
 f_mtfAdd(int side, string tf, float h, float l, float o, float c, int sc, float a) =>
     [zt, zb] = f_zone(side, h, l, o, c, a)
-    int found = -1
-    for [i, m] in mlv
-        if m.side == side and m.tfl == tf and f_ratio(zt, zb, m.top, m.bot) >= 0.5
-            found := i
+    // Même règle de dominance que les zones du TF courant (vu sur l'original : les acheteurs 15m 13:45
+    // et 5m 13:55 n'apparaissent pas, contenus dans son niveau plus ancien 58 812-59 248) : un niveau
+    // qui chevauche un niveau plus ancien du même côté sans le dépasser vers l'extérieur est écarté.
+    bool dominated = false
+    for m in mlv
+        if m.side == side and m.tfl == tf and zb <= m.top and zt >= m.bot and (side == -1 ? zt <= m.top : zb >= m.bot)
+            dominated := true
             break
-    if found >= 0
-        MtfLevel ex = mlv.get(found)
-        ex.score += sc
-    else
+    if not dominated
         color base = side == 1 ? cBuy : cSell
         float yIn = side == 1 ? zt : zb
         float yFar = side == 1 ? zb : zt
@@ -313,11 +306,12 @@ f_mtfAdd(int side, string tf, float h, float l, float o, float c, int sc, float 
 // Mesuré sur TMM1 (section 5 quinquies du rapport) :
 //  1. Zone = range exact (plus haut / plus bas) d'UNE bougie à petit corps et longue mèche.
 //     Elle naît grise ("en formation") à la clôture de cette bougie.
-//  2. Première clôture au-dessus de la zone -> niveau ACHETEUR ; en dessous -> VENDEUR.
-//     Sans sortie dans les N bougies suivantes, la zone grise est supprimée. Une zone confirmée
-//     efface les zones grises qui la chevauchent.
-//  3. Flow score = 10 x volume des bougies entre la naissance et la confirmation / volume
-//     moyen des 20 bougies précédant la naissance (113 mesuré = 113 calculé).
+//  2. Décision à la clôture de naissance + 5 : première clôture au-dessus -> ACHETEUR, en dessous
+//     -> VENDEUR ; supprimée sans sortie ou si une clôture repasse de l'autre côté. Une zone qui prend
+//     sa couleur efface toutes les zones encore grises (section 5 nonies).
+//  3. Flow score = 2 x (volume des 5 bougies après la naissance / volume moyen des 20 bougies
+//     précédant la naissance) ^ 1,5. Mesuré le 29/11 sur 14 zones (scores 2 à 1169) : erreur moyenne
+//     x1,4 (x1,5 hors échantillon), contre x4,5 pour l'ancienne formule (10 x volume jusqu'à la sortie / moyenne).
 //  4. Niveau supprimé à la clôture au-delà de son bord opposé -> déclencheur de stops.
 // Simulé sur 8 jours de BTCUSDT 1 min : les 18 niveaux affichés par TMM1 sont tous retrouvés,
 // avec le bon côté.
@@ -325,55 +319,126 @@ float rg0 = high - low
 float body0 = rg0 > 0 ? math.abs(close - open) / rg0 : 1.0
 float wick0 = rg0 > 0 ? math.max(high - math.max(open, close), math.min(open, close) - low) / rg0 : 0.0
 float vAvg20 = ta.sma(nz(volume), 20)
-bool slAbove = false
-bool slBelow = false
+bool slNewHi = high > ta.highest(high, slLbIn)[1]
+bool slNewLo = low < ta.lowest(low, slLbIn)[1]
+float slVolAvg = nz(ta.sma(nz(volume), 10)[1])
+bool slVolOk = nz(volume) >= slVolIn * slVolAvg
+float slRgAvg = nz(ta.sma(rg0, 20)[1])
+bool slVolStrong = slVolStrongIn > 0 and slVolAvg > 0 and nz(volume) >= slVolStrongIn * slVolAvg
+bool slRgOk = rg0 > 0 and ((body0 >= slBodyIn and rg0 >= slRangeIn * slRgAvg) or slVolStrong)
 
+// Côté affiché (la décision est prise à naissance + decideIn, voir plus bas).
+f_dside(Level lv) =>
+    lv.side
+
+bool colNow = false      // une zone prend sa couleur sur cette bougie
 if barstate.isconfirmed and lvls.size() > 0
     for i = lvls.size() - 1 to 0
         Level lv = lvls.get(i)
         bool touch = high >= lv.bot and low <= lv.top
         if lv.side == 0
             if lv.born < bar_index
-                lv.volAcc += nz(volume)
+                // Mesuré en direct (section 5 nonies) : décision à la clôture de naissance + 5.
+                // Côté = première clôture hors de la zone ; supprimée sans sortie, ou si une clôture
+                // repasse ensuite de l'autre côté. Le flow score cumule le volume des 5 bougies.
                 int sd = close > lv.top ? 1 : close < lv.bot ? -1 : 0
-                if sd != 0
-                    lv.side := sd
-                    lv.fresh := true
-                    lv.score := lv.avgB > 0 ? int(math.floor(10.0 * lv.volAcc / lv.avgB)) : 0
-                    lv.inside := touch
-                else if bar_index - lv.born >= formMaxIn
-                    f_delLevel(lv)
-                    lvls.remove(i)
+                lv.volAcc += nz(volume)
+                if lv.dec == 0
+                    lv.dec := sd
+                else if sd == -lv.dec
+                    lv.opp := true
+                if bar_index - lv.born >= decideIn
+                    if lv.dec != 0 and not lv.opp
+                        lv.pend := lv.dec
+                        lv.inside := touch
+                    else
+                        f_delLevel(lv)
+                        lvls.remove(i)
             continue
         bool broken = lv.side == 1 ? close < lv.bot : close > lv.top
         if broken
-            if lv.side == 1
-                slBelow := true
-            else
-                slAbove := true
             f_delLevel(lv)
             lvls.remove(i)
             continue
         if touch and not lv.inside
             lv.fills += 1
         lv.inside := touch
-    // une zone confirmée efface les zones grises qui la chevauchent
+    // Confirmation de la plus ancienne à la plus récente : une zone confirmée sur cette bougie
+    // efface les zones plus récentes qui la chevauchent, même si elles se confirment aussi.
+    bool anyDec = false
     if lvls.size() > 0
+        for i = 0 to lvls.size() - 1
+            Level lv = lvls.get(i)
+            if lv.pend != 0
+                anyDec := true
+                bool hit = false
+                for q in lvls
+                    if q.fresh and q.top >= lv.bot and lv.top >= q.bot
+                        hit := true
+                        break
+                if not hit
+                    lv.side := lv.pend
+                    lv.fresh := true
+                    colNow := true
+                    lv.score := lv.avgB > 0 ? int(math.round(2.0 * math.pow(lv.volAcc / lv.avgB, 1.5))) : 0
+                lv.pend := 0
+    // Mesuré en direct : quand une zone prend sa couleur, l'original efface TOUTES les zones encore
+    // grises (19:29, 20:07, 20:13, 18:52), même sans chevauchement. 22 cycles sur 23 reproduits.
+    if anyDec and lvls.size() > 0
         for i = lvls.size() - 1 to 0
             Level lv = lvls.get(i)
             if lv.side == 0
-                bool kill = false
-                for q in lvls
-                    if q.fresh and q.top >= lv.bot and lv.top >= q.bot
-                        kill := true
-                        break
+                bool kill = true
                 if kill
+                    f_delLevel(lv)
+                    lvls.remove(i)
+    // Une nouvelle zone qui chevauche une zone plus ancienne du même côté sans la dépasser vers
+    // l'extérieur (plus haut pour un vendeur, plus bas pour un acheteur) est écartée.
+    if lvls.size() > 0
+        for i = lvls.size() - 1 to 0
+            Level lv = lvls.get(i)
+            if lv.fresh
+                bool dominated = false
+                for q in lvls
+                    if not q.fresh and q.side == lv.side and q.top >= lv.bot and lv.top >= q.bot
+                        if lv.side == -1 ? lv.top <= q.top : lv.bot >= q.bot
+                            dominated := true
+                            break
+                if dominated
                     f_delLevel(lv)
                     lvls.remove(i)
     for q in lvls
         q.fresh := false
 
-if barstate.isconfirmed and showCtfIn and rg0 > 0 and body0 <= bodyMaxIn and wick0 >= wickMinIn
+// Déclencheur de stops : nouveau plus haut / bas sur 40 bougies + bougie dans le sens, puis soit corps >= 60 % du range
+// et range >= 1,25x la moyenne des 20, soit volume >= 5x la moyenne des 10. Mesuré le 29/11 à 10:55 contre les 20 icônes
+// de 06:05-10:52 : 15 retrouvées, 6 fausses alertes (version précédente sur les mêmes : 10 retrouvées, 4 fausses alertes).
+// Version précédente : nouveau extrême 40 + corps 60 % + range >= 1,5x la moyenne des 20 ; volume sans effet. Mesuré le 29/11 à 06:40 contre 40 icônes (14:16-06:33) :
+// 21 retrouvées, 10 fausses alertes (version précédente : 20 retrouvées, 17 fausses alertes ; sur les 11 icônes
+// apparues après sa mise au point, elle n'en retrouvait que 3).
+// Version précédente : nouveau extrême 30 + corps 60 % + volume >= 1,2x la moyenne des 10 + range >= moyenne des 20. Mesuré le 29/11 contre 29 icônes
+// (14:16-02:45) : 17 retrouvées, 8 fausses alertes (version volume 2x moyenne 100 : 10 retrouvées, 2 fausses alertes).
+// Version précédente (volume >= 2x la moyenne des 100 bougies), mesurée contre 29 icônes de TMM1 (08:23-23:32) : 13 retrouvées,
+// 4 fausses alertes (l'ancienne règle : 13 retrouvées, 14 fausses alertes).
+// Version précédente, mesurée contre les 20 icônes de TMM1 (10 h) : 21 icônes, 11 retrouvées. Avant : mèche à travers un niveau
+// adverse + nouveau extrême 10 + volume 1x = 31 icônes, 10 retrouvées ; cassure seule = 66 icônes, 9 retrouvées.
+bool slAbove = barstate.isconfirmed and slNewHi and close > open and slVolOk and slRgOk
+bool slBelow = barstate.isconfirmed and slNewLo and close < open and slVolOk and slRgOk
+
+// Mesuré en direct : une bougie strictement contenue dans une zone encore grise ne crée pas de zone
+// (19:13, 19:54, 19:59, 20:11 jamais apparues chez l'original ; 18:57, posée sur le bord, apparaît).
+// Mesuré le 29/11 (51 bougies candidates, 23:34-04:15) : pas de zone non plus pour une bougie contenue
+// dans une zone colorée (bords compris), ni sur la bougie où une autre zone prend sa couleur.
+// Refus reproduits : 10 sur 13 (2 avec la seule règle grise), 0 zone acceptée refusée à tort sur 38.
+bool inGray = false
+for q in lvls
+    if q.side == 0 and high < q.top and low > q.bot
+        inGray := true
+        break
+    if q.side != 0 and high <= q.top and low >= q.bot
+        inGray := true
+        break
+if barstate.isconfirmed and showCtfIn and rg0 > 0 and body0 <= bodyMaxIn and wick0 >= wickMinIn and not inGray and not colNow
     Level nl = Level.new()
     nl.top := high
     nl.bot := low
@@ -391,38 +456,51 @@ if barstate.isconfirmed and showCtfIn and rg0 > 0 and body0 <= bodyMaxIn and wic
         lvls.remove(0)
 
 // ═══════════════════════════ NIVEAUX MULTI-TIMEFRAME ═══════════════════════════
-// Même logique calculée sur le TF supérieur, avec un proxy de delta (corps / range, mesuré
-// meilleur que le CLV contre le vrai delta : 0,47 contre 0,29 en 1 min) pour éviter les requêtes
-// imbriquées. [1] + lookahead_on = valeurs confirmées, sans repaint.
+// Mesuré sur l'original (28/11, 5m et 15m activés) : un niveau MTF est la MÊME règle que les zones
+// du TF courant, appliquée aux bougies du TF supérieur. Ses 4 niveaux nés dans les bougies chargées
+// ont exactement le range d'une bougie 5m ou 15m à petit corps et longue mèche :
+// 15m 20:15 (corps 0,20 / mèche 0,51), 15m 18:45 (0,25 / 0,71), 5m 20:25 (0,29 / 0,69), 5m 17:25 (0,17 / 0,78).
+// Décision à la clôture de la bougie candidate + len : côté = première clôture hors du range,
+// niveau écarté si aucune sortie ou si une clôture repasse ensuite de l'autre côté.
+// [1] + lookahead_on = valeurs confirmées, sans repaint.
 f_mtfEvent(int len, int avgLen) =>
     float v = nz(volume)
     float vAvg = ta.sma(v, avgLen)
     float a = ta.atr(14)
-    float rng = high - low
-    float dP = rng > 0 ? v * (close - open) / rng : 0.0
-    float legD = math.sum(dP, len + 1)
-    float pH = ta.pivothigh(high, len, len)
-    float pL = ta.pivotlow(low, len, len)
-    float wv = (v[len + 1] + v[len] + v[len - 1]) / 3.0
-    int sc = vAvg[len] > 0 ? math.round(10.0 * wv / vAvg[len]) : 0
-    bool okS = not na(pH) and (legD < 0 or (dP[len] > 0 and v[len] >= vAvg[len]))
-    bool okB = not na(pL) and (legD > 0 or (dP[len] < 0 and v[len] >= vAvg[len]))
-    [time, okS, okB, high[len], low[len], open[len], close[len], sc, a[len]]
+    float h0 = high[len]
+    float l0 = low[len]
+    float o0 = open[len]
+    float c0 = close[len]
+    float rg = h0 - l0
+    bool cand = rg > 0 and math.abs(c0 - o0) / rg <= bodyMaxIn and math.max(h0 - math.max(o0, c0), math.min(o0, c0) - l0) / rg >= wickMinIn
+    int first = 0
+    bool opp = false
+    for k = len - 1 to 0
+        float ck = close[k]
+        int sd = ck > h0 ? 1 : ck < l0 ? -1 : 0
+        if first == 0
+            first := sd
+        else if sd == -first
+            opp := true
+    int sc = nz(vAvg[len + 1]) > 0 ? math.round(10.0 * nz(v[len]) / vAvg[len + 1]) : 0
+    bool okS = cand and first == -1 and not opp
+    bool okB = cand and first == 1 and not opp
+    [time, okS, okB, h0, l0, o0, c0, sc, a[len]]
 
 f_mtfEventPrev(int len, int avgLen) =>
     [t, s, b, h, l, o, c, sc, a] = f_mtfEvent(len, avgLen)
     [t[1], s[1], b[1], h[1], l[1], o[1], c[1], sc[1], a[1]]
 
-[t1, s1, b1, h1, l1, o1, c1, k1, a1] = request.security(syminfo.tickerid, tf1In, f_mtfEventPrev(swingLen, avgLenIn), lookahead = barmerge.lookahead_on)
-[t2, s2, b2, h2, l2, o2, c2, k2, a2] = request.security(syminfo.tickerid, tf2In, f_mtfEventPrev(swingLen, avgLenIn), lookahead = barmerge.lookahead_on)
-[t3, s3, b3, h3, l3, o3, c3, k3, a3] = request.security(syminfo.tickerid, tf3In, f_mtfEventPrev(swingLen, avgLenIn), lookahead = barmerge.lookahead_on)
-[t4, s4, b4, h4, l4, o4, c4, k4, a4] = request.security(syminfo.tickerid, tf4In, f_mtfEventPrev(swingLen, avgLenIn), lookahead = barmerge.lookahead_on)
-[t5, s5, b5, h5, l5, o5, c5, k5, a5] = request.security(syminfo.tickerid, tf5In, f_mtfEventPrev(swingLen, avgLenIn), lookahead = barmerge.lookahead_on)
-[t6, s6, b6, h6, l6, o6, c6, k6, a6] = request.security(syminfo.tickerid, tf6In, f_mtfEventPrev(swingLen, avgLenIn), lookahead = barmerge.lookahead_on)
-[t7, s7, b7, h7, l7, o7, c7, k7, a7] = request.security(syminfo.tickerid, tf7In, f_mtfEventPrev(swingLen, avgLenIn), lookahead = barmerge.lookahead_on)
+[t1, s1, b1, h1, l1, o1, c1, k1, a1] = request.security(syminfo.tickerid, tf1In, f_mtfEventPrev(decideIn, avgLenIn), lookahead = barmerge.lookahead_on)
+[t2, s2, b2, h2, l2, o2, c2, k2, a2] = request.security(syminfo.tickerid, tf2In, f_mtfEventPrev(decideIn, avgLenIn), lookahead = barmerge.lookahead_on)
+[t3, s3, b3, h3, l3, o3, c3, k3, a3] = request.security(syminfo.tickerid, tf3In, f_mtfEventPrev(decideIn, avgLenIn), lookahead = barmerge.lookahead_on)
+[t4, s4, b4, h4, l4, o4, c4, k4, a4] = request.security(syminfo.tickerid, tf4In, f_mtfEventPrev(decideIn, avgLenIn), lookahead = barmerge.lookahead_on)
+[t5, s5, b5, h5, l5, o5, c5, k5, a5] = request.security(syminfo.tickerid, tf5In, f_mtfEventPrev(decideIn, avgLenIn), lookahead = barmerge.lookahead_on)
+[t6, s6, b6, h6, l6, o6, c6, k6, a6] = request.security(syminfo.tickerid, tf6In, f_mtfEventPrev(decideIn, avgLenIn), lookahead = barmerge.lookahead_on)
+[t7, s7, b7, h7, l7, o7, c7, k7, a7] = request.security(syminfo.tickerid, tf7In, f_mtfEventPrev(decideIn, avgLenIn), lookahead = barmerge.lookahead_on)
 
 f_mtfHandle(bool en, string tf, int t, int tPrev, bool s, bool b, float h, float l, float o, float c, int sc, float a) =>
-    bool ok = en and timeframe.in_seconds(tf) > chartSec and barstate.isconfirmed and not na(t) and t != tPrev and sc >= 1
+    bool ok = en and timeframe.in_seconds(tf) > chartSec and barstate.isconfirmed and not na(t) and t != tPrev
     if ok and s
         f_mtfAdd(-1, tf, h, l, o, c, sc, a)
     if ok and b
@@ -437,14 +515,19 @@ f_mtfHandle(m5In, tf5In, t5, nz(t5[1]), s5, b5, h5, l5, o5, c5, k5, a5)
 f_mtfHandle(m6In, tf6In, t6, nz(t6[1]), s6, b6, h6, l6, o6, c6, k6, a6)
 f_mtfHandle(m7In, tf7In, t7, nz(t7[1]), s7, b7, h7, l7, o7, c7, k7, a7)
 
-// "Dim" = le prix ne respecte pas (encore) le niveau MTF : il a clôturé au-delà du bord opposé.
-if barstate.isconfirmed
-    for m in mlv
-        bool touch = high >= m.bot and low <= m.top
-        if touch and not m.inside and m.born < bar_index
-            m.fills += 1
-        m.inside := touch
-        m.dim := m.side == 1 ? close < m.bot : close > m.top
+// Cassure = clôture au-delà du bord opposé : le niveau est supprimé, comme les zones du TF courant
+// (vu sur l'original : les acheteurs 15m de 14:30, 14:45 et 15:30, cassés avant le relevé, ont disparu).
+if barstate.isconfirmed and mlv.size() > 0
+    for i = mlv.size() - 1 to 0
+        MtfLevel m = mlv.get(i)
+        if m.born < bar_index and (m.side == 1 ? close < m.bot : close > m.top)
+            f_delMtf(m)
+            mlv.remove(i)
+        else
+            bool touch = high >= m.bot and low <= m.top
+            if touch and not m.inside and m.born < bar_index
+                m.fills += 1
+            m.inside := touch
 
 // ═══════════════════════════ STOP LOSS TRIGGERS ═══════════════════════════
 // Mesuré sur TMM1 : ⛔ au-dessus d'une bougie haussière qui casse vers le haut, ✳️ sous une
@@ -462,22 +545,22 @@ if barstate.islast
         color base = m.side == 1 ? cBuy : cSell
         m.bx.set_left(mx1)
         m.bx.set_right(mx2)
-        m.bx.set_bgcolor(m.dim ? color.new(base, 94) : base)
+        m.bx.set_bgcolor(base)
         m.eIn.set_x1(mx1)
         m.eIn.set_x2(mx2)
         m.eFar.set_x1(mx1)
         m.eFar.set_x2(mx2)
         m.lb.set_x(mx1)
         m.lb.set_text((m.side == 1 ? "▲ " : "▼ ") + f_tfLabel(m.tfl) + " | " + str.tostring(m.score))
-        m.lb.set_textcolor(m.dim ? color.new(cText, 70) : cText)
-        m.lb.set_tooltip("Niveau " + (m.side == 1 ? "ACHETEUR " : "VENDEUR ") + f_tfLabel(m.tfl) + "\nFlow score : " + str.tostring(m.score) + "\nFills : " + str.tostring(m.fills) + (m.dim ? "\nNon respecté actuellement (dim)" : ""))
+        m.lb.set_textcolor(cText)
+        m.lb.set_tooltip("Niveau " + (m.side == 1 ? "ACHETEUR " : "VENDEUR ") + f_tfLabel(m.tfl) + "\nFlow score : " + str.tostring(m.score) + "\nFills : " + str.tostring(m.fills))
     // seuls les niveaux les plus proches du prix sont affichés (comme l'original)
     array<bool> vis = array.new<bool>(lvls.size(), false)
     for s in array.from(1, -1)
         array<float> dist = array.new<float>()
         array<int> idx = array.new<int>()
         for [i, lv] in lvls
-            if lv.side == s
+            if f_dside(lv) == s
                 dist.push(s == 1 ? close - lv.top : lv.bot - close)
                 idx.push(i)
         if dist.size() > 0
@@ -485,7 +568,7 @@ if barstate.islast
             for j = 0 to math.min(maxLvlIn, ord.size()) - 1
                 vis.set(idx.get(ord.get(j)), true)
     for [i, lv] in lvls
-        if lv.side == 0
+        if f_dside(lv) == 0
             vis.set(i, showFightIn)
     for [i, lv] in lvls
         if not vis.get(i)
@@ -493,25 +576,26 @@ if barstate.islast
             lv.bx.set_border_color(color(na))
             lv.lb.set_text("")
             continue
+        int dsd = f_dside(lv)
         bool ov = false
-        if lv.side != 0
+        if dsd != 0
             for m in mlv
-                if m.side == lv.side and not m.dim and f_ratio(lv.top, lv.bot, m.top, m.bot) >= overlapIn
+                if m.side == dsd and f_ratio(lv.top, lv.bot, m.top, m.bot) >= overlapIn
                     ov := true
                     break
         lv.overlap := ov
-        color bg = lv.side == 1 ? cBuy : lv.side == -1 ? cSell : cFight
+        color bg = dsd == 1 ? cBuy : dsd == -1 ? cSell : cFight
         if ov
             bg := color.new(bg, math.max(color.t(bg) - 12, 0))
-        int pr = lv.side == 0 ? 4 : f_priority(lv.score, lv.fills, ov)
+        int pr = dsd == 0 ? 4 : f_priority(lv.score, lv.fills, ov)
         lv.bx.set_right(xR)
         lv.bx.set_bgcolor(bg)
         lv.bx.set_border_color(color.new(bg, 50))
         lv.lb.set_xy(xL, (lv.top + lv.bot) / 2)
-        lv.lb.set_text(lv.side == 0 ? "" : f_lvlText(lv.side, lv.score, lv.fills, ov))
+        lv.lb.set_text(dsd == 0 ? "" : f_lvlText(dsd, lv.score, lv.fills, ov))
         lv.lb.set_size(pr == 1 ? size.normal : size.small)
         lv.lb.set_textcolor(cText)
-        lv.lb.set_tooltip(f_lvlTip(lv.side, lv.score, lv.fills, pr, lv.top, lv.bot))
+        lv.lb.set_tooltip(f_lvlTip(dsd, lv.score, lv.fills, pr, lv.top, lv.bot))
         if not na(lv.md)
             lv.md.set_x2(xR)
 
@@ -552,7 +636,7 @@ var table rulesT = table.new(f_pos(rulesPosIn), 1, 2, border_width = 0, force_ov
 if barstate.islast
     if showRulesIn
         rulesT.cell(0, 0, rulesIn, text_color = cText, bgcolor = color.new(#111827, lightCol ? 90 : 25), text_halign = text.align_left, text_size = size.small)
-    rulesT.cell(0, 1, "Profil " + prof + " | delta : " + (usingProxy ? "proxy corps / range (pas d'intrabar)" : "intrabar " + ltf + (bodyMeth ? " corps / range" : " direction")), text_color = color.new(cText, 40), text_size = size.tiny, text_halign = text.align_left)
+    rulesT.cell(0, 1, "Delta : " + (usingProxy ? "proxy corps / range (pas d'intrabar)" : "intrabar " + ltf + (bodyMeth ? " corps / range" : " direction")), text_color = color.new(cText, 40), text_size = size.tiny, text_halign = text.align_left)
 
 // ═══════════════════════════ ALERTES ═══════════════════════════
 alertcondition(slAbove, "SL trigger au-dessus", "Vendeurs stoppés au-dessus de la bougie (carburant baissier potentiel)")
